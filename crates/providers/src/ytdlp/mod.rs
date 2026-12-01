@@ -29,9 +29,10 @@ impl YtDlpProvider {
     pub fn new(cfg: &ProviderConfig) -> Result<Self, ProviderError> {
         let binary = resolve_binary(cfg.extractor_binary.as_ref().and_then(|p| p.to_str()))?;
         let limits = ProcessLimits {
-            timeout: cfg.request_timeout.max(std::time::Duration::from_secs(30)),
+            // Full video extract / flat search regularly exceeds 60–90s under load.
+            timeout: cfg.request_timeout.max(std::time::Duration::from_secs(180)),
             max_stdout_bytes: cfg.max_response_bytes,
-            max_processes: cfg.max_extractor_processes.max(1) as usize,
+            max_processes: cfg.max_extractor_processes.max(1).min(4) as usize,
         };
         Ok(YtDlpProvider {
             runner: ProcessRunner::new(binary, limits)?,
@@ -200,7 +201,7 @@ fn playlist_entry(v: &Value) -> Option<PlaylistEntry> {
 }
 
 fn search_window(req: &SearchRequest) -> (u32, u32, Option<String>) {
-    let page_size = req.max_results.clamp(1, 25);
+    let page_size = req.max_results.clamp(1, 8);
     let start: u32 = req
         .page_token
         .as_deref()
@@ -224,7 +225,8 @@ impl YoutubeProvider for YtDlpProvider {
             display_name: "yt-dlp (key-free)",
             real_data: true,
             max_batch_size: 10,
-            max_page_size: 25,
+            // Small pages: each result needs a metadata extract (~2–8s each after flat discovery).
+            max_page_size: 8,
             supports_region_filter: false,
             supports_language_filter: false,
             supports_channel_search: true,
@@ -242,28 +244,64 @@ impl YoutubeProvider for YtDlpProvider {
         &self,
         request: &SearchRequest,
     ) -> Result<SearchPage<Video>, ProviderError> {
+        // Two-phase: flat search for ids (cheap), then one multi-URL --print enrich.
+        // A single `ytsearchN:… --print %()j` was timing out (30s) under concurrent load.
         let (start, end, next) = search_window(request);
         let target = format!("ytsearch{end}:{}", request.query);
         let start_s = start.to_string();
         let end_s = end.to_string();
         self.admit()?;
-        let lines = self
+        let flat = self
             .runner
-            .run_json_lines(&[
+            .run_bytes(&[
                 "--skip-download",
                 "--no-warnings",
-                "--ignore-no-formats-error",
+                "--flat-playlist",
+                "-J",
                 "--socket-timeout",
-                "20",
+                "30",
                 "--playlist-start",
                 &start_s,
                 "--playlist-end",
                 &end_s,
-                "--print",
-                "%()j",
                 &target,
             ])
             .await?;
+        let root: Value = serde_json::from_slice(&flat)
+            .map_err(|e| ProviderError::Malformed(format!("flat search JSON: {e}")))?;
+        let mut ids = Vec::new();
+        if let Some(entries) = root.get("entries").and_then(|e| e.as_array()) {
+            for e in entries {
+                if let Some(id) = opt_str(e, "id").filter(|s| ynh_domain::is_valid_video_id(s)) {
+                    ids.push(id);
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Ok(SearchPage {
+                items: Vec::new(),
+                next_page_token: next,
+                total_results_estimate: None,
+            });
+        }
+
+        let urls: Vec<String> = ids
+            .iter()
+            .map(|id| format!("https://www.youtube.com/watch?v={id}"))
+            .collect();
+        let mut args: Vec<String> = vec![
+            "--skip-download".into(),
+            "--no-warnings".into(),
+            "--ignore-no-formats-error".into(),
+            "--socket-timeout".into(),
+            "30".into(),
+            "--print".into(),
+            "%()j".into(),
+        ];
+        args.extend(urls);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.admit()?;
+        let lines = self.runner.run_json_lines(&arg_refs).await?;
         let mut items = Vec::with_capacity(lines.len());
         for v in lines {
             if let Some(video) = video_from_json(&v) {

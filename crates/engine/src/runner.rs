@@ -415,6 +415,7 @@ async fn call(ctx: &JobCtx, payload: &JobPayload) -> std::result::Result<Outcome
             page_token,
             page_index,
         } => {
+            let page = ctx.provider.capabilities().max_page_size.clamp(1, 50);
             let req = SearchRequest {
                 query: keyword.clone(),
                 region_code: cfg.region_code.clone(),
@@ -424,7 +425,7 @@ async fn call(ctx: &JobCtx, payload: &JobPayload) -> std::result::Result<Outcome
                 video_duration: cfg.duration_bucket().map(String::from),
                 order: Some("relevance".into()),
                 page_token: page_token.clone(),
-                max_results: 50,
+                max_results: page,
             };
             match kind {
                 SearchKind::Video => Ok(Outcome::SearchVideos {

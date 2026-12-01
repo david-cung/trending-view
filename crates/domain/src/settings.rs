@@ -68,12 +68,14 @@ impl Default for AppSettings {
         AppSettings {
             provider: ProviderKind::YtDlp,
             extractor_binary_path: String::new(),
-            max_concurrent_requests: 4,
+            // Keep extractor concurrency low: each yt-dlp search is heavy.
+            max_concurrent_requests: 2,
             max_pending_jobs: 1000,
             write_queue_capacity: 1000,
             db_batch_size: 250,
             retry_attempts: 3,
-            request_timeout_secs: 20,
+            // yt-dlp searches regularly need >60s on a cold network; API calls are faster.
+            request_timeout_secs: 180,
             max_response_bytes: 8 * 1024 * 1024,
             requests_per_second: 5,
             daily_quota_units: 10_000,
@@ -104,7 +106,7 @@ impl AppSettings {
         clamp(&mut self.write_queue_capacity, 16, 10_000);
         clamp(&mut self.db_batch_size, 1, 5_000);
         clamp(&mut self.retry_attempts, 0, 10);
-        clamp(&mut self.request_timeout_secs, 2, 120);
+        clamp(&mut self.request_timeout_secs, 2, 600);
         self.max_response_bytes = self.max_response_bytes.clamp(64 * 1024, 64 * 1024 * 1024);
         clamp(&mut self.requests_per_second, 1, 50);
         clamp(&mut self.daily_quota_units, 1, 10_000_000);
