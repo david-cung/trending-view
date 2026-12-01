@@ -1,0 +1,10 @@
+/target/
+node_modules/
+/frontend/dist/
+/frontend/test-results/
+/frontend/playwright-report/
+/frontend/node_modules/.tmp/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store

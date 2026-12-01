@@ -1,0 +1,93 @@
+# Implementation status
+
+Last verified: 2026-12-01 on macOS 26.7.3 (Apple M1 Pro). "Verified" means
+covered by automated tests or exercised in the built app as noted.
+
+## Done
+
+| Area | Status | Evidence |
+| --- | --- | --- |
+| Workspace: domain, providers, storage, engine, export, Tauri app | done | `cargo test --workspace` (81 tests), clippy `-D warnings` clean, rustfmt clean |
+| SQLite WAL, single writer with group commit, read pool, 5 migrations | done | `crates/storage/src/db.rs` tests, `tests/storage.rs` |
+| Keyset pagination on every sortable list, index usage asserted | done | `sorted_pages_use_indexes`, `small_channel_hits_walk_the_ratio_index` |
+| FTS5 search (channels, videos), injection-safe, adaptive plan | done | `search_plans_agree_with_brute_force` |
+| Exact dashboard/niche counters at any scale | done | `overview_counters_match_table_counts`, `synthetic_niche_assignment_is_idempotent` |
+| YouTube Data API v3 provider (search, channels, videos, playlistItems), quota, retries, circuit breaker | done | `crates/providers/tests/youtube_api.rs` (wiremock). **Not run against the live API** here (no key available) |
+| Deterministic mock provider, labelled end to end | done | provider + engine tests, UI badges |
+| Campaign state machine, persistent idempotent jobs, checkpoints, crash recovery, quota pause | done | `crates/engine/tests/campaigns.rs` (11 tests incl. `crash_recovery_resumes_interrupted_campaign`, `quota_exhaustion_pauses_without_consuming_attempts`) |
+| Graceful shutdown (pause runners, flush writer, truncate WAL) | done | macOS Quit verified on the packaged app ("database writer stopped" logged, WAL 0 bytes). Window close goes through `ExitRequested`, which was not separately exercised |
+| Niche taxonomy (27 built-in, en/vi), custom niches, import/export | done | domain + storage tests |
+| Keyword strategies: manual, niche dictionary, combinations | done | `keywords.rs` tests |
+| Analytics with documented formulas | done | `docs/analytics.md`, unit tests |
+| Exports CSV / JSON / XLSX, streaming, cancellable, formula-injection protection | done | `crates/export` tests |
+| OS keychain for the API key | done | packaged app initializes the macOS Keychain store (debug log) |
+| IPC validation, CSP, minimal capabilities, Rust-side dialogs, URL allowlist | done | `docs/security.md`, `src-tauri/src/commands` tests |
+| System monitor (process + child memory/CPU, DB/WAL size, writer queue, quota, provider log) | done | System Monitor screen |
+| Screens: Dashboard, Niche Explorer, Channel Explorer, Video Explorer, Campaign Manager, Market Analysis, Watchlist, System Monitor, Settings | done | Playwright e2e (Chromium) visits all screens |
+| English / Vietnamese UI | done | typed dictionaries; e2e switches to Vietnamese |
+| Frontend lint, typecheck, unit tests, build | done | `npm --prefix frontend run check` (14 Vitest tests) |
+| E2E tests | done (Chromium) | 8 Playwright tests against a labelled fake IPC layer, including booting under the configured prototype hardening |
+| Release bundle | done (macOS) | `npx tauri build --bundles app` → 19.6 MiB `.app`; launches, migrates an existing v1 database to v5, UI loads and calls IPC (verified from logs), also against the 10M-row database |
+| Benchmarks 100k / 1M / 10M | done | `performance.md` |
+
+## Fixed during verification
+
+- **Blank window in the packaged app.** `freezePrototype: true` froze
+  `Object.prototype`, and ECharts throws while loading under that, so the UI
+  never started. The Playwright fake did not freeze the prototype, so E2E
+  passed. Fixed by disabling `freezePrototype`; `frozen-prototype.spec.ts` now
+  boots the UI with whatever `tauri.conf.json` specifies.
+- **macOS Quit skipped shutdown.** Quitting from the app menu/Dock exited
+  without `ExitRequested`, leaving the WAL un-checkpointed (no data loss — the
+  WAL is replayed on open). `RunEvent::Exit` now runs the same shutdown.
+- **Writer not released on drop.** Dropping the last `Database` handle did not
+  join the writer thread, so reopening the file immediately could hit
+  `database is locked`. Fixed and tested.
+- **Scaling regressions** found by the 10M benchmark (see `performance.md`).
+
+## Not implemented / limitations
+
+- **AI keyword generation** — not implemented. Keyword strategies are manual,
+  niche dictionary and seed × modifier combinations only.
+- **Light theme** — only the dark theme exists; the `theme` setting is stored
+  but has no UI control.
+- **Live API verification** — the official provider is tested against recorded
+  response shapes on a local mock server, not against Google with a real key.
+  Verify with Settings → *Test connection* and a small campaign.
+- **Interactive testing of the packaged app** — the built `.app` was launched,
+  its logs, database and processes inspected, and the UI's IPC calls confirmed;
+  clicking through the native window was not automated (macOS Accessibility and
+  Screen Recording permissions were not available to the agent). UI flows are
+  covered by Playwright in Chromium against a fake IPC layer.
+- **WebKit E2E** — Playwright's WebKit build on macOS 26 times out on every
+  pointer click, even on a static one-button page, so WebKit tests are opt-in
+  (`E2E_WEBKIT=1`).
+- **WebView memory on macOS** — WKWebView runs in WebKit XPC services that are
+  not child processes of the app, so the in-app System Monitor cannot attribute
+  them; it says so in its coverage note. They were measured externally (see
+  `performance.md`). On Windows/Linux, child processes up to two levels deep are
+  included.
+- **Market charts are sampled above 50 000 channels** — country, language,
+  subscriber-band and publication-frequency charts use the 50 000 most recently
+  discovered channels (in scope) and say so in the UI. Counts on the dashboard
+  and niche distribution are exact.
+- **Full-text search on very common terms** — cost grows with the number of
+  matches (≈ 280 ms for a term matching 2M of 20M videos).
+- **Database outside the app's data folder on macOS** — choosing a location
+  inside a privacy-protected folder (Documents, Desktop, Downloads) makes macOS
+  ask for permission when the app next starts; the window appears after the
+  prompt is answered.
+- **Quota day** — approximated as UTC-8 (ignores DST); during daylight saving
+  time the app resets its local quota estimate one hour after Google does,
+  never before.
+- **Shorts** — classified by duration ≤ 180 s (the API has no Shorts flag);
+  labelled "Short (≤3 min)".
+- **Settings that need a restart** — database connection settings (cache size,
+  read connections, write queue, batch size), the request timeout and the
+  database location apply after restarting the app (the UI says so).
+- **Platforms** — built and run on macOS only. Windows and Linux builds are
+  expected to work (no platform-specific code beyond Tauri/keyring/sysinfo) but
+  were not built or tested here. Code signing, notarization and auto-update are
+  not configured.
+- **Tauri pinned to ~2.12** — 2.13 conflicts with `tauri-plugin-dialog` over
+  gtk-rs versions (see `architecture.md`).

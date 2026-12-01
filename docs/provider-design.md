@@ -1,0 +1,105 @@
+# Provider design
+
+All external data flows through the `YoutubeProvider` trait
+(`crates/providers/src/lib.rs`). Providers return normalized domain types
+(`Channel`, `Video`, `PlaylistEntry`) and a typed `ProviderError`; the engine
+never sees raw API JSON.
+
+| Provider | Id / `source` column | Network | Use |
+| --- | --- | --- | --- |
+| `YoutubeDataApiProvider` | `youtube_data_api_v3` | `https://www.googleapis.com/youtube/v3` | real data, needs an API key |
+| `MockProvider` | `mock` | none | demos, tests, UI development |
+
+`ProviderCapabilities` declares what each provider supports (search kinds,
+uploads, whether metric history may be stored). New *authorized* sources are
+added by implementing the trait and registering them in `ProviderRegistry`.
+Unofficial endpoints are intentionally not supported.
+
+## YouTube Data API v3
+
+### Endpoints and quota cost
+
+| Call | Cost (units) | Used for |
+| --- | --- | --- |
+| `search.list` (`type=video` or `channel`) | 100 | discovery by keyword |
+| `channels.list` (`part=snippet,statistics,contentDetails`, ≤ 50 ids) | 1 | channel details |
+| `videos.list` (`part=snippet,statistics,contentDetails`, ≤ 50 ids) | 1 | video details |
+| `i18nLanguages.list` | 1 | *Test connection* in Settings |
+| `playlistItems.list` (uploads playlist) | 1 | recent uploads of a channel |
+
+Default daily quota is 10 000 units (configurable in Settings to match the
+Google Cloud project). The Campaign form shows the worst-case search cost:
+`keywords × search kinds × max pages × 100`.
+
+### Request path
+
+```
+breaker.allow()? → quota.reserve(cost)? → rate limiter → GET (rustls, timeout)
+   → stream body with max_response_bytes cap → classify status → parse JSON
+```
+
+- **Quota** (`QuotaTracker`): a local estimate shared by all campaigns. Units
+  are reserved *before* each attempt (failed requests also cost quota). The
+  provider is the source of truth: a `quotaExceeded`/`dailyLimitExceeded`
+  response marks the day exhausted regardless of the estimate. Usage for the
+  current quota day is restored from `provider_logs` on startup.
+- **Quota day**: YouTube resets at midnight Pacific Time. The app uses a fixed
+  UTC-8 offset (ignores DST), so during daylight saving time it considers the
+  reset one hour later than it really happens — never earlier.
+- **Rate limit**: GCRA limiter (`governor`) at `requests_per_second`.
+- **Retries**: transient errors, timeouts, 5xx and `rateLimitExceeded` are
+  retried up to `retry_attempts` with bounded exponential backoff with jitter
+  (500 ms base, 10 s cap); `Retry-After` is honoured up to 30 s.
+- **Circuit breaker**: 5 consecutive failures open the circuit for 60 s, then one
+  trial request is allowed (half-open). Quota and credential errors do not count
+  as failures.
+- **Response cap**: bodies above `max_response_bytes` (default 8 MiB) are
+  rejected while streaming.
+
+### Error classification
+
+| Response | `ProviderError` | Engine reaction |
+| --- | --- | --- |
+| 403 `quotaExceeded` / `dailyLimitExceeded` | `QuotaExhausted` | job returns to queue *without* consuming an attempt; campaign → `QUOTA_EXHAUSTED` (state persisted) |
+| 403 `rateLimitExceeded` / `userRateLimitExceeded`, 429 | `RateLimited` | retry with backoff |
+| 400 `keyInvalid`, 401, 403 `keyExpired` | `InvalidCredentials` | campaign → `FAILED` with a clear message |
+| (no key stored) | `NotConfigured` | campaign → `FAILED`: "Provider not configured" |
+| circuit open | `CircuitOpen` | job released back to the queue without consuming an attempt |
+| 400 other | `BadRequest` | job fails (no retry) |
+| 404 / empty `items` | — | ids recorded as unavailable |
+| 5xx, network, timeout | `Transient` / `Timeout` | retry, then job fails; campaign continues |
+
+### Data mapping notes
+
+- Missing statistics stay `NULL` (never `0`): hidden subscriber counts, disabled
+  likes/comments, unknown durations. The UI shows `—`.
+- `declared_country` is the channel's self-declared `snippet.country`, which is
+  often absent. The campaign's `regionCode` only biases search results and is
+  **not** treated as the channel's country.
+- **Shorts heuristic**: the Data API has no "is Short" field. Videos with
+  duration ≤ 180 s are classified `short_form`; live/upcoming broadcasts come
+  from `snippet.liveBroadcastContent`. The UI labels the type "Short (≤3 min)"
+  so the rule is visible.
+- Durations are parsed from ISO-8601 (`PT#H#M#S`, including day components).
+
+### Credentials
+
+The API key is stored with the OS credential store (`keyring` crate: macOS
+Keychain, Windows Credential Manager, Linux Secret Service) under service
+`youtube-niche-harvester`. It is never written to SQLite, config files or logs.
+It travels only as the `key` query parameter over HTTPS; HTTP errors are logged
+`without_url()` and provider log messages are truncated and contain no URLs.
+
+## Mock provider
+
+Deterministic (seeded by keyword, region and page), no network, configurable
+latency. Every title starts with `[MOCK]`, rows are stored with
+`source = 'mock'`, and the UI shows a MOCK badge on rows, the active provider in
+the top bar and separate mock/real counters. It simulates pagination (with page tokens), search snippets followed
+by detail calls, hidden subscriber counts, disabled like/comment counts and
+short/long durations, so the whole pipeline can be exercised offline. It does
+not simulate live broadcasts or API errors (those paths are covered by
+`crates/providers/tests/youtube_api.rs` against a local HTTP stub). Settings → Data & retention → *Delete all mock & synthetic data* removes
+mock records and mock campaigns.
+
+`synthetic` rows (benchmarks only, `ynh-bench`) are labelled `[SYNTHETIC]`.

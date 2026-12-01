@@ -1,0 +1,630 @@
+use rusqlite::types::Value;
+use ynh_domain::{flags, Channel, ContentType, DataSource, Video};
+use ynh_storage::query::{
+    query_channels, query_videos, ChannelQuery, ChannelSort, VideoQuery, VideoSort,
+};
+use ynh_storage::records::{upsert_channel, upsert_video};
+use ynh_storage::{migrations, synthetic, Database, DbOptions, StorageError};
+
+fn open() -> (tempfile::TempDir, Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path().join("t.db"), DbOptions::default()).unwrap();
+    (dir, db)
+}
+
+fn full_channel(id: &str, subs: Option<i64>) -> Channel {
+    let mut c = Channel::stub(id, format!("Channel {id}"), DataSource::YoutubeDataApi);
+    c.flags = flags::DETAILS_FETCHED;
+    c.subscriber_count = subs;
+    c.view_count = Some(1000);
+    c
+}
+
+fn video(id: &str, channel: &str, views: Option<i64>, details: bool) -> Video {
+    Video {
+        youtube_id: id.into(),
+        channel_youtube_id: channel.into(),
+        channel_title: Some("Stub title".into()),
+        title: format!("Video {id}"),
+        description: None,
+        thumbnail_url: None,
+        duration_seconds: details.then_some(300),
+        view_count: views,
+        like_count: None,
+        comment_count: None,
+        published_at: Some(1_700_000_000),
+        content_type: ContentType::Video,
+        default_language: None,
+        default_audio_language: None,
+        category_id: None,
+        flags: if details { flags::DETAILS_FETCHED } else { 0 },
+        source: DataSource::YoutubeDataApi,
+    }
+}
+
+const CH: &str = "UCaaaaaaaaaaaaaaaaaaaaaa";
+
+#[tokio::test]
+async fn channel_and_video_upserts_deduplicate() {
+    let (_d, db) = open();
+    let (first, second, stub_after_full) = db
+        .write(3, |c| {
+            let a = upsert_channel(c, &full_channel(CH, Some(500)), 100)?;
+            let b = upsert_channel(c, &full_channel(CH, Some(600)), 200)?;
+            // A later stub must not erase known statistics.
+            let s = upsert_channel(
+                c,
+                &Channel::stub(CH, "stub", DataSource::YoutubeDataApi),
+                300,
+            )?;
+            Ok((a, b, s))
+        })
+        .await
+        .unwrap();
+    assert!(first.inserted);
+    assert!(!second.inserted);
+    assert_eq!(first.id, second.id);
+    assert_eq!(first.id, stub_after_full.id);
+
+    let (subs, title, count): (Option<i64>, String, i64) = db
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT subscriber_count, title, (SELECT COUNT(*) FROM channels) FROM channels",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(subs, Some(600));
+    assert_eq!(title, format!("Channel {CH}"));
+    assert_eq!(count, 1);
+
+    let ids = db
+        .write(2, |c| {
+            let a = upsert_video(c, &video("aaaaaaaaaaa", CH, None, false), 100)?;
+            let b = upsert_video(c, &video("aaaaaaaaaaa", CH, Some(42), true), 200)?;
+            let s = upsert_video(c, &video("aaaaaaaaaaa", CH, None, false), 300)?;
+            Ok((a, b, s))
+        })
+        .await
+        .unwrap();
+    assert!(ids.0.inserted && !ids.1.inserted && !ids.2.inserted);
+    let views: Option<i64> = db
+        .read(|c| Ok(c.query_row("SELECT view_count FROM videos", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(views, Some(42), "stub must not overwrite statistics");
+}
+
+#[tokio::test]
+async fn missing_statistics_stay_null() {
+    let (_d, db) = open();
+    db.write(2, |c| {
+        upsert_channel(c, &full_channel(CH, None), 1)?;
+        upsert_video(
+            c,
+            &video("bbbbbbbbbbb", "UCbbbbbbbbbbbbbbbbbbbbbb", None, true),
+            1,
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let nulls: i64 = db
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT (SELECT COUNT(*) FROM channels WHERE subscriber_count IS NULL)
+                      + (SELECT COUNT(*) FROM videos WHERE view_count IS NULL AND like_count IS NULL)",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    // CH (hidden subs) + auto-created stub channel + the video.
+    assert_eq!(nulls, 3);
+    // Missing values sort after known values in descending order.
+    let page = db
+        .read(|c| {
+            query_channels(
+                c,
+                &ChannelQuery {
+                    limit: 10,
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .unwrap();
+    assert!(page.rows.iter().all(|r| r.subscriber_count.is_none()));
+}
+
+#[tokio::test]
+async fn keyset_pagination_visits_every_row_once() {
+    let (dir, db) = open();
+    let path = dir.path().join("t.db");
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    synthetic::generate(&mut conn, 0, 1234, 1, 500, |_| {}).unwrap();
+    drop(conn);
+
+    for sort in [
+        ChannelSort::Subscribers,
+        ChannelSort::Views,
+        ChannelSort::Published,
+        ChannelSort::VideoViews,
+    ] {
+        for ascending in [false, true] {
+            let mut seen = std::collections::HashSet::new();
+            let mut cursor = None;
+            let mut prev_key: Option<i64> = None;
+            loop {
+                let q = ChannelQuery {
+                    sort,
+                    ascending,
+                    cursor,
+                    limit: 100,
+                    ..Default::default()
+                };
+                let page = db.read(move |c| query_channels(c, &q)).await.unwrap();
+                for r in &page.rows {
+                    assert!(seen.insert(r.id), "duplicate row {}", r.id);
+                    let key = match sort {
+                        ChannelSort::Subscribers => r.subscriber_count.unwrap_or(-1),
+                        ChannelSort::Views => r.view_count.unwrap_or(-1),
+                        ChannelSort::Published => r.published_at.unwrap_or(-1),
+                        _ => r.video.as_ref().and_then(|v| v.view_count).unwrap_or(-1),
+                    };
+                    if let Some(p) = prev_key {
+                        assert!(if ascending { key >= p } else { key <= p });
+                    }
+                    prev_key = Some(key);
+                }
+                match page.next_cursor {
+                    Some(c) => cursor = Some(c),
+                    None => break,
+                }
+            }
+            assert_eq!(seen.len(), 1234, "{sort:?} asc={ascending}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn full_text_search_and_filters() {
+    let (dir, db) = open();
+    let mut conn = rusqlite::Connection::open(dir.path().join("t.db")).unwrap();
+    synthetic::generate(&mut conn, 0, 300, 2, 1000, |_| {}).unwrap();
+    drop(conn);
+    let page = db
+        .read(|c| {
+            query_channels(
+                c,
+                &ChannelQuery {
+                    search: Some("pokem".into()),
+                    limit: 500,
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .unwrap();
+    assert!(!page.rows.is_empty());
+    assert!(page
+        .rows
+        .iter()
+        .all(|r| r.title.to_lowercase().contains("pokemon")));
+
+    // Diacritics-insensitive search matches Vietnamese words.
+    let vi = db
+        .read(|c| {
+            query_channels(
+                c,
+                &ChannelQuery {
+                    search: Some("lich".into()),
+                    limit: 500,
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .unwrap();
+    assert!(vi.rows.iter().all(|r| r.title.contains("lịch")));
+    assert!(!vi.rows.is_empty());
+
+    let ranged = db
+        .read(|c| {
+            query_channels(
+                c,
+                &ChannelQuery {
+                    min_subscribers: Some(1000),
+                    max_subscribers: Some(100_000),
+                    limit: 500,
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .unwrap();
+    assert!(ranged
+        .rows
+        .iter()
+        .all(|r| (1000..=100_000).contains(&r.subscriber_count.unwrap())));
+
+    let vids = db
+        .read(|c| {
+            query_videos(
+                c,
+                &VideoQuery {
+                    min_views: Some(1_000_000),
+                    limit: 500,
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .unwrap();
+    assert!(vids.rows.iter().all(|v| v.view_count.unwrap() >= 1_000_000));
+
+    // Malicious FTS syntax is neutralised rather than erroring.
+    let weird = db
+        .read(|c| {
+            query_channels(
+                c,
+                &ChannelQuery {
+                    search: Some("\"* OR NEAR(".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .await;
+    assert!(weird.is_ok());
+}
+
+#[tokio::test]
+async fn sorted_pages_use_indexes() {
+    let (_d, db) = open();
+    let plans = db
+        .read(|c| {
+            let a = ynh_storage::query::explain(
+                c,
+                "SELECT id FROM channels c WHERE c.hidden = 0 AND COALESCE(c.subscriber_count, -1) <= ? AND (COALESCE(c.subscriber_count, -1) < ? OR c.id < ?)
+                 ORDER BY COALESCE(c.subscriber_count, -1) DESC, c.id DESC LIMIT 100",
+                &[Value::Integer(10), Value::Integer(10), Value::Integer(5)],
+            )?;
+            let b = ynh_storage::query::explain(
+                c,
+                "SELECT id FROM videos v ORDER BY COALESCE(v.view_count, -1) DESC, v.id DESC LIMIT 100",
+                &[],
+            )?;
+            Ok((a, b))
+        })
+        .await
+        .unwrap();
+    let joined = format!("{:?}", plans);
+    assert!(joined.contains("idx_channels_subs"), "{joined}");
+    assert!(joined.contains("idx_videos_views"), "{joined}");
+    assert!(!joined.contains("USE TEMP B-TREE FOR ORDER BY"), "{joined}");
+}
+
+#[test]
+fn search_plans_agree_with_brute_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.db");
+    drop(Database::open(&path, DbOptions::default()).unwrap());
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    synthetic::generate(&mut conn, 0, 8000, 2, 2000, |_| {}).unwrap();
+
+    let fts_count = |m: &str| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM videos_fts WHERE videos_fts MATCH ?1",
+            [m],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    // Below the 1000-row crossover: FTS-driven; above it: sort-index walk.
+    assert!(fts_count("\"mystery\" \"pokemon\"*") < 1000);
+    assert!(fts_count("\"mystery\"*") > 1000);
+
+    for search in ["mystery pokemon", "mystery"] {
+        let mut cursor = None;
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let page = query_videos(
+                &conn,
+                &VideoQuery {
+                    search: Some(search.into()),
+                    sort: VideoSort::Views,
+                    cursor,
+                    limit: 40,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            got.extend(page.rows.iter().map(|r| r.id));
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        let m = ynh_storage::query::fts_query(search).unwrap();
+        let expected: Vec<i64> = conn
+            .prepare(
+                "SELECT v.id FROM videos v WHERE v.id IN (SELECT rowid FROM videos_fts WHERE videos_fts MATCH ?1)
+                 ORDER BY COALESCE(v.view_count, -1) DESC, v.id DESC LIMIT ?2",
+            )
+            .unwrap()
+            .query_map(rusqlite::params![m, got.len() as i64], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(!got.is_empty(), "{search}");
+        assert_eq!(got, expected, "{search}");
+    }
+
+    // Country filter: VN is below the crossover (country index), "unknown"
+    // above it (subscriber index walk).
+    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert!(count("SELECT COUNT(*) FROM channels WHERE declared_country = 'VN'") < 1000);
+    assert!(count("SELECT COUNT(*) FROM channels WHERE declared_country IS NULL") > 1000);
+    for (country, cond) in [
+        ("vn", "declared_country = 'VN'"),
+        ("unknown", "declared_country IS NULL"),
+    ] {
+        let mut cursor = None;
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let page = query_channels(
+                &conn,
+                &ChannelQuery {
+                    country: Some(country.into()),
+                    min_subscribers: Some(100),
+                    cursor,
+                    limit: 40,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            got.extend(page.rows.iter().map(|r| r.id));
+            cursor = page.next_cursor;
+        }
+        let expected: Vec<i64> = conn
+            .prepare(&format!(
+                "SELECT id FROM channels WHERE {cond} AND subscriber_count >= 100
+                 ORDER BY COALESCE(subscriber_count, -1) DESC, id DESC LIMIT 120"
+            ))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(got.len(), 120, "{country}");
+        assert_eq!(got, expected, "{country}");
+    }
+}
+
+#[test]
+fn synthetic_niche_assignment_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("n.db");
+    drop(Database::open(&path, DbOptions::default()).unwrap());
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    synthetic::generate(&mut conn, 0, 270, 1, 100, |_| {}).unwrap();
+    assert_eq!(synthetic::assign_niches(&conn).unwrap(), 270);
+    assert_eq!(synthetic::assign_niches(&conn).unwrap(), 0);
+    let stats = ynh_storage::analytics::niche_distribution(&conn).unwrap();
+    assert_eq!(stats.len(), 27);
+    assert!(stats.iter().all(|s| s.channels == 10));
+
+    // Below DIST_SAMPLE the chart queries are exact and say so.
+    let countries = ynh_storage::analytics::country_distribution(&conn, None, 50).unwrap();
+    assert_eq!((countries.sample_size, countries.population), (270, 270));
+    let truth: Vec<(String, i64)> = conn
+        .prepare(
+            "SELECT COALESCE(declared_country, 'unknown'), COUNT(*) FROM channels
+             GROUP BY 1 ORDER BY 2 DESC, 1",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let mut got: Vec<(String, i64)> = countries
+        .items
+        .into_iter()
+        .map(|b| (b.key, b.count))
+        .collect();
+    got.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    assert_eq!(got, truth);
+    let slug = &stats[0].slug;
+    let bands = ynh_storage::analytics::subscriber_bands(&conn, Some(slug)).unwrap();
+    assert_eq!((bands.sample_size, bands.population), (10, 10));
+    assert_eq!(bands.items.iter().map(|b| b.channels).sum::<i64>(), 10);
+
+    // Counters stay exact through channel deletes (cascade) and niche deletes.
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         DELETE FROM channels WHERE id % 4 = 0;
+         DELETE FROM niches WHERE slug = (SELECT slug FROM niches ORDER BY id LIMIT 1);",
+    )
+    .unwrap();
+    let truth: std::collections::HashMap<String, i64> = conn
+        .prepare(
+            "SELECT n.slug, COUNT(cn.channel_id) FROM niches n
+             LEFT JOIN channel_niches cn ON cn.niche_id = n.id GROUP BY n.id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let stats = ynh_storage::analytics::niche_distribution(&conn).unwrap();
+    assert_eq!(stats.len(), 26);
+    for s in &stats {
+        assert_eq!(Some(&s.channels), truth.get(&s.slug), "{}", s.slug);
+    }
+    for n in ynh_storage::niches::list(&conn).unwrap() {
+        assert_eq!(Some(&n.channel_count), truth.get(&n.slug), "{}", n.slug);
+    }
+    let stale: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM row_counts WHERE name GLOB 'niche:*'
+               AND CAST(substr(name, 7) AS INTEGER) NOT IN (SELECT id FROM niches)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stale, 0);
+}
+
+#[test]
+fn overview_counters_match_table_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    drop(Database::open(&path, DbOptions::default()).unwrap());
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    synthetic::generate(&mut conn, 0, 400, 2, 100, |_| {}).unwrap();
+
+    let mut stub = Channel::stub("UCcounterstub0000000000", "s", DataSource::Mock);
+    ynh_storage::records::upsert_channel(&conn, &stub, 1).unwrap();
+    stub.flags = flags::DETAILS_FETCHED;
+    stub.subscriber_count = Some(10);
+    ynh_storage::records::upsert_channel(&conn, &stub, 2).unwrap();
+
+    let check = |conn: &rusqlite::Connection| {
+        let o = ynh_storage::analytics::overview(conn).unwrap();
+        let q = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(o.channels, q("SELECT COUNT(*) FROM channels"));
+        assert_eq!(o.videos, q("SELECT COUNT(*) FROM videos"));
+        assert_eq!(
+            o.mock_channels,
+            q("SELECT COUNT(*) FROM channels WHERE source = 'mock'")
+        );
+        assert_eq!(
+            o.channels_with_details,
+            q("SELECT COUNT(*) FROM channels WHERE last_refreshed_at IS NOT NULL")
+        );
+        o
+    };
+    let o = check(&conn);
+    assert_eq!((o.channels, o.videos, o.mock_channels), (401, 800, 1));
+
+    conn.execute("UPDATE channels SET source = 'mock' WHERE id <= 10", [])
+        .unwrap();
+    conn.execute("DELETE FROM channels WHERE id % 3 = 0", [])
+        .unwrap();
+    let o = check(&conn);
+    assert!(o.channels < 401 && o.videos < 800);
+    ynh_storage::maintenance::purge_demo_data(&conn).unwrap();
+    let o = check(&conn);
+    assert_eq!((o.channels, o.videos), (0, 0));
+}
+
+#[tokio::test]
+async fn small_channel_hits_walk_the_ratio_index() {
+    let (_d, db) = open();
+    let plan = db
+        .read(|c| {
+            ynh_storage::query::explain(
+                c,
+                "SELECT c.id FROM channels c WHERE c.top_video_views >= 1 AND c.subscriber_count <= 10
+                 ORDER BY CAST(c.top_video_views AS REAL) / c.subscriber_count DESC LIMIT 5",
+                &[],
+            )
+        })
+        .await
+        .unwrap();
+    let joined = plan.join("\n");
+    assert!(joined.contains("idx_channels_top_ratio"), "{joined}");
+    assert!(!joined.contains("TEMP B-TREE"), "{joined}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.db");
+    drop(Database::open(&path, DbOptions::default()).unwrap());
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    synthetic::generate(&mut conn, 0, 3000, 3, 1000, |_| {}).unwrap();
+    let rows = ynh_storage::analytics::small_channel_hits(&conn, 50_000, 10_000, None, 50).unwrap();
+    assert!(!rows.is_empty());
+    let mut channels = std::collections::HashSet::new();
+    for w in rows.windows(2) {
+        assert!(w[0].views_per_subscriber >= w[1].views_per_subscriber);
+    }
+    for r in &rows {
+        assert!(channels.insert(r.channel.id), "one hit per channel");
+        assert!(r
+            .channel
+            .subscriber_count
+            .is_some_and(|s| s > 0 && s <= 50_000));
+        assert!(r.view_count.is_some_and(|v| v >= 10_000));
+    }
+}
+
+#[test]
+fn refuses_newer_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    drop(Database::open(&path, DbOptions::default()).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO schema_migrations VALUES (999, 'future', 0)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    match Database::open(&path, DbOptions::default()) {
+        Err(StorageError::SchemaTooNew { found: 999, .. }) => {}
+        Err(other) => panic!("unexpected error {other}"),
+        Ok(_) => panic!("expected SchemaTooNew"),
+    }
+    assert_eq!(migrations::latest_version(), 5);
+}
+
+#[tokio::test]
+async fn foreign_keys_cascade() {
+    let (_d, db) = open();
+    db.write(1, |c| {
+        upsert_video(c, &video("ccccccccccc", CH, Some(1), true), 1)?;
+        c.execute("DELETE FROM channels", [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let n: i64 = db
+        .read(|c| Ok(c.query_row("SELECT COUNT(*) FROM videos", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn niche_import_export_roundtrip() {
+    let (_d, db) = open();
+    let defs = db.read(ynh_storage::niches::all_definitions).await.unwrap();
+    assert_eq!(defs.len(), 27);
+    let mut custom = defs[0].clone();
+    custom.slug = "my-niche".into();
+    custom.name = "My niche".into();
+    custom.parent_slug = Some("gaming".into());
+    let bundle = vec![custom.clone()];
+    db.write(1, move |c| ynh_storage::niches::import(c, &bundle))
+        .await
+        .unwrap();
+    let back = db
+        .read(|c| ynh_storage::niches::get_definition(c, "my-niche"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(back.is_custom);
+    assert_eq!(back.parent_slug.as_deref(), Some("gaming"));
+    assert_eq!(back.keywords.len(), custom.keywords.len());
+    // Built-ins cannot be deleted; custom ones can.
+    assert!(db
+        .write(1, |c| ynh_storage::niches::delete_custom(c, "gaming"))
+        .await
+        .is_err());
+    db.write(1, |c| ynh_storage::niches::delete_custom(c, "my-niche"))
+        .await
+        .unwrap();
+}
