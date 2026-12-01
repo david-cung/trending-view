@@ -18,6 +18,8 @@ fn config(server: &MockServer, quota: u64) -> ProviderConfig {
         max_response_bytes: 1024 * 1024,
         requests_per_second: 50,
         quota: Arc::new(QuotaTracker::new(quota, 0)),
+        extractor_binary: None,
+        max_extractor_processes: 2,
     }
 }
 
@@ -258,6 +260,8 @@ fn missing_key_is_not_configured() {
         max_response_bytes: 1024,
         requests_per_second: 1,
         quota: Arc::new(QuotaTracker::new(1, 0)),
+        extractor_binary: None,
+        max_extractor_processes: 1,
     })
     .err()
     .unwrap();

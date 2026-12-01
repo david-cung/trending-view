@@ -3,16 +3,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
+    /// yt-dlp sidecar. Key-free; default for discovery.
+    #[default]
+    YtDlp,
     /// Official YouTube Data API v3. Requires an API key.
     YoutubeDataApi,
     /// Deterministic mock data for demonstration and tests. Never real data.
-    #[default]
     Mock,
 }
 
 impl ProviderKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            ProviderKind::YtDlp => "yt_dlp",
             ProviderKind::YoutubeDataApi => "youtube_data_api_v3",
             ProviderKind::Mock => "mock",
         }
@@ -24,6 +27,8 @@ impl ProviderKind {
 #[serde(default)]
 pub struct AppSettings {
     pub provider: ProviderKind,
+    /// Absolute path to a yt-dlp binary. Empty = auto-detect (bundled, PATH, common names).
+    pub extractor_binary_path: String,
     /// Max concurrent provider requests across all campaigns.
     pub max_concurrent_requests: u32,
     /// Max jobs claimed into memory per campaign runner.
@@ -61,7 +66,8 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         AppSettings {
-            provider: ProviderKind::Mock,
+            provider: ProviderKind::YtDlp,
+            extractor_binary_path: String::new(),
             max_concurrent_requests: 4,
             max_pending_jobs: 1000,
             write_queue_capacity: 1000,
@@ -114,6 +120,17 @@ impl AppSettings {
         }
         if !matches!(self.language.as_str(), "en" | "vi") {
             self.language = "en".into();
+        }
+        if self.extractor_binary_path.len() > 1024 {
+            self.extractor_binary_path.truncate(1024);
+        }
+        // Reject shell metacharacters / NUL — path is passed as a process argv element.
+        if self
+            .extractor_binary_path
+            .chars()
+            .any(|c| c == '\0' || c.is_control())
+        {
+            self.extractor_binary_path.clear();
         }
         self
     }

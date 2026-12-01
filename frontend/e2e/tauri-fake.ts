@@ -16,6 +16,7 @@ export async function installTauriFake(page: Page) {
 
     const settings = {
       provider: 'mock',
+      extractor_binary_path: '',
       max_concurrent_requests: 4,
       max_pending_jobs: 1000,
       write_queue_capacity: 1000,

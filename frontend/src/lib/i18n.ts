@@ -24,7 +24,8 @@ const en = {
   'provider.connected': 'Provider ready',
   'provider.quota': 'Quota',
 
-  'source.youtube_data_api_v3': 'Live',
+  'source.youtube_data_api_v3': 'API',
+  'source.yt_dlp': 'yt-dlp',
   'source.mock': 'Mock',
   'source.synthetic': 'Synthetic',
 
@@ -282,8 +283,12 @@ const en = {
 
   'set.title': 'Settings',
   'set.provider': 'Data provider',
+  'set.providerYtdlp': 'yt-dlp (key-free, recommended)',
   'set.providerMock': 'Mock (demo data, no network)',
-  'set.providerYoutube': 'YouTube Data API v3 (official)',
+  'set.providerYoutube': 'YouTube Data API v3 (optional)',
+  'set.extractorPath': 'yt-dlp binary path',
+  'set.extractorPathHint': 'Leave empty to auto-detect (PATH, binaries/, YNH_YTDLP_PATH). Run scripts/fetch-ytdlp.sh to download.',
+  'set.apiKeyOptional': 'API key is only required for the official Data API provider.',
   'set.apiKey': 'API key',
   'set.apiKeyHint': 'Stored in the operating system keychain. Never written to the database or logs.',
   'set.apiKeySaved': 'An API key is stored in the keychain.',
@@ -372,7 +377,8 @@ const vi: Record<MessageKey, string> = {
   'provider.connected': 'Nhà cung cấp sẵn sàng',
   'provider.quota': 'Hạn mức',
 
-  'source.youtube_data_api_v3': 'Thật',
+  'source.youtube_data_api_v3': 'API',
+  'source.yt_dlp': 'yt-dlp',
   'source.mock': 'Mô phỏng',
   'source.synthetic': 'Tổng hợp',
 
@@ -630,8 +636,12 @@ const vi: Record<MessageKey, string> = {
 
   'set.title': 'Cài đặt',
   'set.provider': 'Nhà cung cấp dữ liệu',
+  'set.providerYtdlp': 'yt-dlp (không cần API key, khuyến nghị)',
   'set.providerMock': 'Mô phỏng (dữ liệu demo, không dùng mạng)',
-  'set.providerYoutube': 'YouTube Data API v3 (chính thức)',
+  'set.providerYoutube': 'YouTube Data API v3 (tuỳ chọn)',
+  'set.extractorPath': 'Đường dẫn binary yt-dlp',
+  'set.extractorPathHint': 'Để trống để tự tìm (PATH, binaries/, YNH_YTDLP_PATH). Chạy scripts/fetch-ytdlp.sh để tải.',
+  'set.apiKeyOptional': 'API key chỉ cần khi dùng nhà cung cấp Data API chính thức.',
   'set.apiKey': 'API key',
   'set.apiKeyHint': 'Lưu trong keychain của hệ điều hành. Không bao giờ ghi vào cơ sở dữ liệu hay nhật ký.',
   'set.apiKeySaved': 'Đã lưu API key trong keychain.',

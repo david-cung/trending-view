@@ -78,7 +78,8 @@ function CampaignDetail({ c }: { c: CampaignRow }) {
   const kw = useQuery({ queryKey: ['campaign-keywords', c.id], queryFn: () => api.campaignKeywords(c.id), refetchInterval: 5000 })
   const jobs = useQuery({ queryKey: ['campaign-jobs', c.id, jobStatus], queryFn: () => api.campaignJobs(c.id, jobStatus || null, 200), refetchInterval: 5000 })
   const state = progress.data?.state ?? c.state
-  const providerKind = info.data?.provider.kind === 'mock' ? 'mock' : 'youtube_data_api_v3'
+  const providerKind =
+    info.data?.provider.kind === 'mock' ? 'mock' : info.data?.provider.kind === 'yt_dlp' ? 'yt_dlp' : 'youtube_data_api_v3'
   const mismatch = c.provider !== providerKind
 
   const run = async (fn: () => Promise<unknown>, ok?: string) => {

@@ -185,10 +185,17 @@ pub fn prune_history(
     })
 }
 
-/// Stale-row predicates; both match the `idx_*_source_freshness` indexes.
-pub const STALE_CHANNELS_WHERE: &str =
+/// Stale-row predicates matched to partial freshness indexes (one source each).
+pub const STALE_API_CHANNELS_WHERE: &str =
     "source = 'youtube_data_api_v3' AND COALESCE(last_refreshed_at, first_discovered_at) < ?1";
-pub const STALE_VIDEOS_WHERE: &str = STALE_CHANNELS_WHERE;
+pub const STALE_YTDLP_CHANNELS_WHERE: &str =
+    "source = 'yt_dlp' AND COALESCE(last_refreshed_at, first_discovered_at) < ?1";
+pub const STALE_API_VIDEOS_WHERE: &str = STALE_API_CHANNELS_WHERE;
+pub const STALE_YTDLP_VIDEOS_WHERE: &str = STALE_YTDLP_CHANNELS_WHERE;
+
+/// Back-compat alias used by tests that assert the Data API index plan.
+pub const STALE_CHANNELS_WHERE: &str = STALE_API_CHANNELS_WHERE;
+pub const STALE_VIDEOS_WHERE: &str = STALE_API_VIDEOS_WHERE;
 
 /// Counts provider data not refreshed within the retention window.
 pub fn stale_counts(conn: &Connection, retention_days: u32) -> Result<(i64, i64)> {
@@ -199,21 +206,28 @@ pub fn stale_counts(conn: &Connection, retention_days: u32) -> Result<(i64, i64)
             .query_row([cutoff], |r| r.get(0))?)
     };
     Ok((
-        count("channels", STALE_CHANNELS_WHERE)?,
-        count("videos", STALE_VIDEOS_WHERE)?,
+        count("channels", STALE_API_CHANNELS_WHERE)?
+            + count("channels", STALE_YTDLP_CHANNELS_WHERE)?,
+        count("videos", STALE_API_VIDEOS_WHERE)? + count("videos", STALE_YTDLP_VIDEOS_WHERE)?,
     ))
 }
 
-/// Deletes YouTube API data that has not been refreshed within the retention
+/// Deletes API / yt-dlp data that has not been refreshed within the retention
 /// window. User-initiated (Settings → Data retention).
 pub fn purge_stale(conn: &Connection, retention_days: u32) -> Result<RetentionReport> {
     let cutoff = now_ts() - i64::from(retention_days) * 86_400;
     let videos = conn.execute(
-        &format!("DELETE FROM videos WHERE {STALE_VIDEOS_WHERE}"),
+        &format!("DELETE FROM videos WHERE {STALE_API_VIDEOS_WHERE}"),
+        [cutoff],
+    )? + conn.execute(
+        &format!("DELETE FROM videos WHERE {STALE_YTDLP_VIDEOS_WHERE}"),
         [cutoff],
     )?;
     let channels = conn.execute(
-        &format!("DELETE FROM channels WHERE {STALE_CHANNELS_WHERE}"),
+        &format!("DELETE FROM channels WHERE {STALE_API_CHANNELS_WHERE}"),
+        [cutoff],
+    )? + conn.execute(
+        &format!("DELETE FROM channels WHERE {STALE_YTDLP_CHANNELS_WHERE}"),
         [cutoff],
     )?;
     crate::watchlist::prune_orphans(conn)?;

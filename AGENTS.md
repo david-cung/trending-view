@@ -23,9 +23,11 @@ before a change is done.
   benchmark rows are `[SYNTHETIC]`. Never present either as real, and never
   write performance numbers into docs that were not measured (see
   `docs/performance.md` for how to measure).
-- **Official API only**, within quota. No scraping, unofficial endpoints, key
-  rotation or rate-limit evasion. Quota exhaustion must persist state and move
-  the campaign to `QUOTA_EXHAUSTED`.
+- **Providers.** Default is **yt-dlp** (key-free sidecar; metadata only, no
+  media downloads). Official YouTube Data API v3 is optional. Mock is tests /
+  explicit demo only. No CAPTCHA/proxy/key-rotation evasion. On access denial or
+  rate limits, pause/stop and persist state. API quota exhaustion →
+  `QUOTA_EXHAUSTED`.
 - **Unknown ≠ zero.** Missing statistics stay `NULL`/`None` end to end and render
   as `—`.
 - **Bounded everything.** New queues, caches, pages and IPC responses need an

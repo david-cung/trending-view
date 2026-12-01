@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub enum DataSource {
     /// Official YouTube Data API v3.
     YoutubeDataApi,
+    /// yt-dlp sidecar (key-free public metadata extraction).
+    YtDlp,
     /// Deterministic mock provider (demonstration / testing only).
     Mock,
     /// Synthetic benchmark dataset generator.
@@ -17,6 +19,7 @@ impl DataSource {
     pub fn as_str(self) -> &'static str {
         match self {
             DataSource::YoutubeDataApi => "youtube_data_api_v3",
+            DataSource::YtDlp => "yt_dlp",
             DataSource::Mock => "mock",
             DataSource::Synthetic => "synthetic",
         }
@@ -25,6 +28,7 @@ impl DataSource {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "youtube_data_api_v3" => Some(DataSource::YoutubeDataApi),
+            "yt_dlp" => Some(DataSource::YtDlp),
             "mock" => Some(DataSource::Mock),
             "synthetic" => Some(DataSource::Synthetic),
             _ => None,
@@ -32,7 +36,7 @@ impl DataSource {
     }
 
     pub fn is_real(self) -> bool {
-        matches!(self, DataSource::YoutubeDataApi)
+        matches!(self, DataSource::YoutubeDataApi | DataSource::YtDlp)
     }
 }
 

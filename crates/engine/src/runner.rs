@@ -169,10 +169,10 @@ async fn run_inner(
         campaign_id: id,
         config: Arc::new(campaign.config.clone()),
         niche_id,
-        source: if caps.id == ynh_providers::mock::PROVIDER_ID {
-            DataSource::Mock
-        } else {
-            DataSource::YoutubeDataApi
+        source: match caps.id {
+            ynh_providers::mock::PROVIDER_ID => DataSource::Mock,
+            ynh_providers::ytdlp::PROVIDER_ID => DataSource::YtDlp,
+            _ => DataSource::YoutubeDataApi,
         },
         provider_id: caps.id,
         provider,

@@ -652,7 +652,7 @@ fn refuses_newer_schema() {
         Err(other) => panic!("unexpected error {other}"),
         Ok(_) => panic!("expected SchemaTooNew"),
     }
-    assert_eq!(migrations::latest_version(), 7);
+    assert_eq!(migrations::latest_version(), 8);
 }
 
 #[tokio::test]

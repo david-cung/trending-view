@@ -16,7 +16,7 @@ const col = createColumnHelper<ChannelRow>()
 
 export function SourceBadge({ source }: { source: string }) {
   const { t } = useT()
-  if (source === 'youtube_data_api_v3') return null
+  if (source === 'youtube_data_api_v3' || source === 'yt_dlp') return null
   return (
     <Badge tone={source === 'mock' ? 'amber' : 'violet'} title={t('provider.mockHint')}>
       {t(`source.${source}` as MessageKey)}

@@ -1,17 +1,20 @@
 //! Provider layer: every external data-source call goes through [`YoutubeProvider`].
 //!
 //! Implementations:
-//! - [`youtube::YoutubeDataApiProvider`]: official YouTube Data API v3.
-//! - [`mock::MockProvider`]: deterministic, clearly-labelled demonstration data.
+//! - [`ytdlp::YtDlpProvider`]: key-free yt-dlp sidecar (default).
+//! - [`youtube::YoutubeDataApiProvider`]: official YouTube Data API v3 (optional).
+//! - [`mock::MockProvider`]: deterministic demonstration / test data.
 //!
-//! New authorized sources are added through [`ProviderRegistry`].
+//! New sources are added through [`ProviderRegistry`].
 
 pub mod circuit;
 pub mod mock;
 pub mod quota;
 pub mod youtube;
+pub mod ytdlp;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -99,6 +102,12 @@ pub enum ProviderError {
     ResponseTooLarge(u64),
     #[error("provider not configured: {0}")]
     NotConfigured(String),
+    #[error("extractor unavailable: {0}")]
+    ExtractorUnavailable(String),
+    #[error("access denied: {0}")]
+    AccessDenied(String),
+    #[error("unsupported by provider: {0}")]
+    Unsupported(String),
 }
 
 impl ProviderError {
@@ -127,6 +136,8 @@ impl ProviderError {
             ProviderError::QuotaExhausted
                 | ProviderError::InvalidCredentials
                 | ProviderError::NotConfigured(_)
+                | ProviderError::ExtractorUnavailable(_)
+                | ProviderError::AccessDenied(_)
         )
     }
 
@@ -144,6 +155,9 @@ impl ProviderError {
             ProviderError::Malformed(_) => "malformed",
             ProviderError::ResponseTooLarge(_) => "response_too_large",
             ProviderError::NotConfigured(_) => "not_configured",
+            ProviderError::ExtractorUnavailable(_) => "extractor_unavailable",
+            ProviderError::AccessDenied(_) => "access_denied",
+            ProviderError::Unsupported(_) => "unsupported",
         }
     }
 }
@@ -201,6 +215,10 @@ pub struct ProviderConfig {
     pub max_response_bytes: u64,
     pub requests_per_second: u32,
     pub quota: Arc<QuotaTracker>,
+    /// Optional absolute path to yt-dlp (empty / None = auto-detect).
+    pub extractor_binary: Option<PathBuf>,
+    /// Max concurrent yt-dlp child processes.
+    pub max_extractor_processes: u32,
 }
 
 impl std::fmt::Debug for ProviderConfig {
@@ -209,6 +227,7 @@ impl std::fmt::Debug for ProviderConfig {
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("base_url", &self.base_url)
             .field("request_timeout", &self.request_timeout)
+            .field("extractor_binary", &self.extractor_binary)
             .finish_non_exhaustive()
     }
 }
@@ -226,6 +245,12 @@ impl Default for ProviderRegistry {
         let mut r = ProviderRegistry {
             factories: BTreeMap::new(),
         };
+        r.register(
+            ytdlp::PROVIDER_ID,
+            Box::new(|cfg| {
+                Ok(Arc::new(ytdlp::YtDlpProvider::new(cfg)?) as Arc<dyn YoutubeProvider>)
+            }),
+        );
         r.register(
             youtube::PROVIDER_ID,
             Box::new(|cfg| {
@@ -304,5 +329,6 @@ mod tests {
         let ids: Vec<_> = r.ids().collect();
         assert!(ids.contains(&"mock"));
         assert!(ids.contains(&"youtube_data_api_v3"));
+        assert!(ids.contains(&"yt_dlp"));
     }
 }

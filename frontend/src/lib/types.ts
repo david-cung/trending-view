@@ -14,8 +14,8 @@ export type CampaignState =
   | 'FAILED'
   | 'QUOTA_EXHAUSTED'
 
-export type ProviderKind = 'youtube_data_api' | 'mock'
-export type DataSource = 'youtube_data_api_v3' | 'mock' | 'synthetic'
+export type ProviderKind = 'yt_dlp' | 'youtube_data_api' | 'mock'
+export type DataSource = 'youtube_data_api_v3' | 'yt_dlp' | 'mock' | 'synthetic'
 export type SearchKind = 'video' | 'channel'
 export type ContentFilter = 'any' | 'long_form' | 'short_form' | 'live'
 export type KeywordStrategy = 'manual' | 'niche_dictionary' | 'combinations'
@@ -156,6 +156,7 @@ export interface ProviderInfo {
 
 export interface AppSettings {
   provider: ProviderKind
+  extractor_binary_path: string
   max_concurrent_requests: number
   max_pending_jobs: number
   write_queue_capacity: number

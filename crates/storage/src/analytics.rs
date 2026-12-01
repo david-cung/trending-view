@@ -113,7 +113,7 @@ pub fn overview(conn: &Connection) -> Result<Overview> {
         match name.as_str() {
             "videos" => videos = n,
             "channels_with_details" => with_details = n,
-            "channels:youtube_data_api_v3" => by_source.0 += n,
+            "channels:youtube_data_api_v3" | "channels:yt_dlp" => by_source.0 += n,
             "channels:mock" => by_source.1 += n,
             other if other.starts_with("channels:") => by_source.2 += n,
             _ => {}

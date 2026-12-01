@@ -33,7 +33,7 @@ function SearchBox({ value, onChange }: { value: string; onChange: (v: string) =
   )
 }
 
-const SOURCES = ['youtube_data_api_v3', 'mock', 'synthetic'] as const
+const SOURCES = ['yt_dlp', 'youtube_data_api_v3', 'mock', 'synthetic'] as const
 
 export function ChannelExplorer() {
   const { t } = useT()

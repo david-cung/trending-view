@@ -272,6 +272,14 @@ impl Engine {
         let provider: Arc<dyn YoutubeProvider> = if let Some(p) = &self.fixed_provider {
             p.clone()
         } else {
+            let extractor_binary = {
+                let p = settings.extractor_binary_path.trim();
+                if p.is_empty() {
+                    None
+                } else {
+                    Some(std::path::PathBuf::from(p))
+                }
+            };
             let cfg = ProviderConfig {
                 http: self.http.clone(),
                 api_key: api_key.filter(|_| kind == ProviderKind::YoutubeDataApi),
@@ -280,6 +288,8 @@ impl Engine {
                 max_response_bytes: settings.max_response_bytes,
                 requests_per_second: settings.requests_per_second,
                 quota: self.shared.quota.clone(),
+                extractor_binary,
+                max_extractor_processes: settings.max_concurrent_requests,
             };
             match self.registry.create(kind.as_str(), &cfg) {
                 Ok(p) => p,

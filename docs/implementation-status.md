@@ -12,8 +12,9 @@ covered by automated tests or exercised in the built app as noted.
 | Keyset pagination on every sortable list, index usage asserted | done | `sorted_pages_use_indexes`, `small_channel_hits_walk_the_ratio_index` |
 | FTS5 search (channels, videos), injection-safe, adaptive plan | done | `search_plans_agree_with_brute_force` |
 | Exact dashboard/niche counters at any scale | done | `overview_counters_match_table_counts`, `synthetic_niche_assignment_is_idempotent` |
-| YouTube Data API v3 provider (search, channels, videos, playlistItems), quota, job-level retries, circuit breaker | done | `crates/providers/tests/youtube_api.rs` (wiremock). **Not run against the live API** here (no key available) |
-| Deterministic mock provider, labelled end to end | done | provider + engine tests, UI badges |
+| **yt-dlp key-free provider** (default), supervised process runner, JSON-line parse | done | `crates/providers/src/ytdlp/*`; unit parse tests; live spike in `docs/provider-evaluation.md` (2026.11.23). Binary via `scripts/fetch-ytdlp.sh` |
+| YouTube Data API v3 provider (optional), quota, job-level retries, circuit breaker | done | `crates/providers/tests/youtube_api.rs` (wiremock). Live key not exercised here |
+| Deterministic mock provider, labelled end to end | done | provider + engine tests, UI badges (demo / CI only) |
 | Campaign state machine, persistent idempotent jobs, checkpoints, crash recovery, quota pause | done | `crates/engine/tests/campaigns.rs` (11 tests incl. `crash_recovery_resumes_interrupted_campaign`, `quota_exhaustion_pauses_without_consuming_attempts`) |
 | Graceful shutdown (pause runners, flush writer, truncate WAL) | done | macOS Quit verified on the packaged app ("database writer stopped" logged, WAL 0 bytes). Window close goes through `ExitRequested`, which was not separately exercised |
 | Niche taxonomy (27 built-in, en/vi), custom niches, import/export | done | domain + storage tests |
@@ -61,9 +62,13 @@ covered by automated tests or exercised in the built app as noted.
   niche dictionary and seed × modifier combinations only.
 - **Light theme** — only the dark theme exists; the `theme` setting is stored
   but has no UI control.
-- **Live API verification** — the official provider is tested against recorded
-  response shapes on a local mock server, not against Google with a real key.
-  Verify with Settings → *Test connection* and a small campaign.
+- **YouTube.js sidecar** — deferred; yt-dlp covers the verified discovery path
+  (`docs/provider-evaluation.md`).
+- **Live Data API verification** — official provider tested against wiremock
+  fixtures, not Google with a real key.
+- **Existing local DBs** may still have `provider: mock` persisted — switch to
+  **yt-dlp** in Settings and run `scripts/fetch-ytdlp.sh` (or set
+  `YNH_YTDLP_PATH`) before expecting real metadata.
 - **Interactive testing of the packaged app** — the built `.app` was launched,
   its logs, database and processes inspected, and the UI's IPC calls confirmed;
   clicking through the native window was not automated (macOS Accessibility and

@@ -79,9 +79,18 @@ function SettingsForm({ info }: { info: AppInfo }) {
           <div className="space-y-3">
             <Field label={t('set.provider')}>
               <Select value={draft.provider} onChange={(e) => set('provider', e.target.value as AppSettings['provider'])} data-testid="provider-select">
-                <option value="mock">{t('set.providerMock')}</option>
+                <option value="yt_dlp">{t('set.providerYtdlp')}</option>
                 <option value="youtube_data_api">{t('set.providerYoutube')}</option>
+                <option value="mock">{t('set.providerMock')}</option>
               </Select>
+            </Field>
+            <Field label={t('set.extractorPath')} hint={t('set.extractorPathHint')}>
+              <Input
+                value={draft.extractor_binary_path}
+                onChange={(e) => set('extractor_binary_path', e.target.value)}
+                placeholder="/path/to/yt-dlp"
+                spellCheck={false}
+              />
             </Field>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Badge tone={p.kind === 'mock' ? 'amber' : p.configured ? 'green' : 'red'}>{p.capabilities.display_name}</Badge>
@@ -91,11 +100,23 @@ function SettingsForm({ info }: { info: AppInfo }) {
               </span>
             </div>
             <p className="text-xs text-slate-500">{p.capabilities.policy_note}</p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                run(async () => {
+                  const r = await api.testConnection()
+                  toast(r.ok ? 'success' : 'error', r.code ? `${r.code}: ${r.message}` : r.message)
+                })
+              }
+            >
+              {t('set.test')}
+            </Button>
           </div>
           <div className="space-y-3">
             <Field label={t('set.apiKey')} hint={t('set.apiKeyHint')}>
               <div className="flex gap-2">
-                <Input type="password" autoComplete="off" spellCheck={false} placeholder={p.has_api_key ? '••••••••••••' : 'AIza…'} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+                <Input type="password" autoComplete="off" spellCheck={false} placeholder={p.has_api_key ? '••••••••••••' : 'AIza…'} value={apiKey} onChange={(e) => setApiKey(e.target.value)} disabled={draft.provider !== 'youtube_data_api'} />
                 <Button
                   onClick={() =>
                     run(async () => {
@@ -103,7 +124,7 @@ function SettingsForm({ info }: { info: AppInfo }) {
                       setApiKey('')
                     }, t('set.saveKey'))
                   }
-                  disabled={!apiKey.trim()}
+                  disabled={draft.provider !== 'youtube_data_api' || !apiKey.trim()}
                 >
                   <KeyRound className="h-3.5 w-3.5" />
                   {t('set.saveKey')}
@@ -111,21 +132,14 @@ function SettingsForm({ info }: { info: AppInfo }) {
               </div>
             </Field>
             <p className="text-xs text-slate-500">
-              {p.has_api_key ? t('set.apiKeySaved') : t('set.apiKeyMissing')} {t('set.apiKeyHint')}
+              {draft.provider === 'youtube_data_api'
+                ? p.has_api_key
+                  ? t('set.apiKeySaved')
+                  : t('set.apiKeyMissing')
+                : t('set.apiKeyOptional')}{' '}
+              {draft.provider === 'youtube_data_api' ? t('set.apiKeyHint') : null}
             </p>
             <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  run(async () => {
-                    const r = await api.testConnection()
-                    toast(r.ok ? 'success' : 'error', r.code ? `${r.code}: ${r.message}` : r.message)
-                  })
-                }
-              >
-                {t('set.test')}
-              </Button>
               {p.has_api_key && (
                 <Button size="sm" variant="ghost" onClick={() => run(() => api.deleteApiKey(), t('set.removeKey'))}>
                   {t('set.removeKey')}

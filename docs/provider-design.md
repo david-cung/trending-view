@@ -7,13 +7,22 @@ never sees raw API JSON.
 
 | Provider | Id / `source` column | Network | Use |
 | --- | --- | --- | --- |
-| `YoutubeDataApiProvider` | `youtube_data_api_v3` | `https://www.googleapis.com/youtube/v3` | real data, needs an API key |
+| `YtDlpProvider` | `yt_dlp` | yt-dlp sidecar → YouTube pages | **default**; key-free metadata |
+| `YoutubeDataApiProvider` | `youtube_data_api_v3` | `https://www.googleapis.com/youtube/v3` | optional; needs an API key |
 | `MockProvider` | `mock` | none | demos, tests, UI development |
 
-`ProviderCapabilities` declares what each provider supports (search kinds,
-uploads, whether metric history may be stored). New *authorized* sources are
-added by implementing the trait and registering them in `ProviderRegistry`.
-Unofficial endpoints are intentionally not supported.
+`ProviderCapabilities` declares what each provider supports. New sources register
+in `ProviderRegistry`. Measured yt-dlp spike: `docs/provider-evaluation.md`.
+No CAPTCHA/proxy/key-rotation evasion; pause on access denial.
+
+## yt-dlp
+
+- Binary: `scripts/fetch-ytdlp.sh` → `binaries/yt-dlp`, or `YNH_YTDLP_PATH` / Settings path.
+- Process manager: structured argv, stdout cap, timeout, kill-on-drop, concurrency semaphore.
+- Search videos: `ytsearchN:` + `--print "%()j"` (needs channel id; flat search alone is insufficient).
+- Search channels: results URL with channel filter `sp=EgIQAg`.
+- Uploads: `channel/UC…/videos` flat playlist (UU… mapped the same way).
+- Local daily budget uses soft unit cost `1` per process invocation (not Google quota).
 
 ## YouTube Data API v3
 
