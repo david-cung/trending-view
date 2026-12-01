@@ -82,11 +82,17 @@ pub fn recent_provider_logs(
     errors_only: bool,
     limit: u32,
 ) -> Result<Vec<ProviderLogRow>> {
-    let mut stmt = conn.prepare_cached(
+    // Separate statements so the errors-only variant can use the partial index
+    // `idx_provider_logs_errors` (a bound flag would hide the predicate).
+    let sql = if errors_only {
         "SELECT id, campaign_id, provider, operation, status, error_code, message, quota_cost, item_count, duration_ms, created_at
-         FROM provider_logs WHERE (?1 = 0 OR status = 'error') ORDER BY id DESC LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![errors_only, limit.min(500)], |r| {
+         FROM provider_logs WHERE status = 'error' ORDER BY id DESC LIMIT ?1"
+    } else {
+        "SELECT id, campaign_id, provider, operation, status, error_code, message, quota_cost, item_count, duration_ms, created_at
+         FROM provider_logs ORDER BY id DESC LIMIT ?1"
+    };
+    let mut stmt = conn.prepare_cached(sql)?;
+    let rows = stmt.query_map([limit.min(500)], |r| {
         Ok(ProviderLogRow {
             id: r.get(0)?,
             campaign_id: r.get(1)?,
@@ -179,20 +185,22 @@ pub fn prune_history(
     })
 }
 
+/// Stale-row predicates; both match the `idx_*_source_freshness` indexes.
+pub const STALE_CHANNELS_WHERE: &str =
+    "source = 'youtube_data_api_v3' AND COALESCE(last_refreshed_at, first_discovered_at) < ?1";
+pub const STALE_VIDEOS_WHERE: &str = STALE_CHANNELS_WHERE;
+
 /// Counts provider data not refreshed within the retention window.
 pub fn stale_counts(conn: &Connection, retention_days: u32) -> Result<(i64, i64)> {
     let cutoff = now_ts() - i64::from(retention_days) * 86_400;
+    let count = |table: &str, filter: &str| -> Result<i64> {
+        Ok(conn
+            .prepare_cached(&format!("SELECT COUNT(*) FROM {table} WHERE {filter}"))?
+            .query_row([cutoff], |r| r.get(0))?)
+    };
     Ok((
-        conn.query_row(
-            "SELECT COUNT(*) FROM channels WHERE source = 'youtube_data_api_v3' AND COALESCE(last_refreshed_at, first_discovered_at) < ?1",
-            [cutoff],
-            |r| r.get(0),
-        )?,
-        conn.query_row(
-            "SELECT COUNT(*) FROM videos WHERE source = 'youtube_data_api_v3' AND COALESCE(last_refreshed_at, first_discovered_at) < ?1",
-            [cutoff],
-            |r| r.get(0),
-        )?,
+        count("channels", STALE_CHANNELS_WHERE)?,
+        count("videos", STALE_VIDEOS_WHERE)?,
     ))
 }
 
@@ -201,11 +209,11 @@ pub fn stale_counts(conn: &Connection, retention_days: u32) -> Result<(i64, i64)
 pub fn purge_stale(conn: &Connection, retention_days: u32) -> Result<RetentionReport> {
     let cutoff = now_ts() - i64::from(retention_days) * 86_400;
     let videos = conn.execute(
-        "DELETE FROM videos WHERE source = 'youtube_data_api_v3' AND COALESCE(last_refreshed_at, first_discovered_at) < ?1",
+        &format!("DELETE FROM videos WHERE {STALE_VIDEOS_WHERE}"),
         [cutoff],
     )?;
     let channels = conn.execute(
-        "DELETE FROM channels WHERE source = 'youtube_data_api_v3' AND COALESCE(last_refreshed_at, first_discovered_at) < ?1",
+        &format!("DELETE FROM channels WHERE {STALE_CHANNELS_WHERE}"),
         [cutoff],
     )?;
     crate::watchlist::prune_orphans(conn)?;

@@ -67,6 +67,15 @@ impl QuotaTracker {
         inner.exhausted = true;
     }
 
+    /// Replaces today's usage (e.g. after switching provider, whose usage is
+    /// tracked separately) and clears a sticky exhaustion flag.
+    pub fn reset(&self, used_today: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.day = quota_day(now_ts());
+        inner.used = used_today;
+        inner.exhausted = false;
+    }
+
     pub fn set_limit(&self, limit: u64) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.limit = limit;
@@ -100,5 +109,8 @@ mod tests {
         let q = QuotaTracker::new(1000, 0);
         q.mark_exhausted();
         assert_eq!(q.reserve(1), Err(ProviderError::QuotaExhausted));
+        q.reset(400);
+        assert_eq!(q.status().used_units, 400);
+        q.reserve(1).unwrap();
     }
 }

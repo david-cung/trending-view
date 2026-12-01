@@ -17,8 +17,8 @@ use ynh_domain::{flags, Channel, ContentType, DataSource, Playlist, Video};
 
 use crate::circuit::CircuitBreaker;
 use crate::{
-    backoff_delay, PlaylistEntry, ProviderCapabilities, ProviderConfig, ProviderError, QuotaStatus,
-    SearchPage, SearchRequest, YoutubeProvider,
+    PlaylistEntry, ProviderCapabilities, ProviderConfig, ProviderError, QuotaStatus, SearchPage,
+    SearchRequest, YoutubeProvider,
 };
 
 pub const PROVIDER_ID: &str = "youtube_data_api_v3";
@@ -53,55 +53,44 @@ impl YoutubeDataApiProvider {
         })
     }
 
+    /// Performs exactly one HTTP request. Retries belong to the persistent job
+    /// queue, which backs off, counts attempts and logs every charged request;
+    /// retrying here as well would multiply quota spend per job.
     async fn call<T: DeserializeOwned>(
         &self,
         endpoint: &str,
         params: &[(&str, String)],
         cost: u32,
     ) -> Result<T, ProviderError> {
-        let mut attempt = 0;
-        loop {
-            if !self.breaker.allow() {
-                return Err(ProviderError::CircuitOpen);
+        // Circuit before the rate limiter so an open breaker does not consume
+        // a rate-limit slot (or wait on one) for a request that cannot run.
+        let attempt = self
+            .breaker
+            .try_acquire()
+            .ok_or(ProviderError::CircuitOpen)?;
+        self.limiter.until_ready().await;
+        // Reserve only once the request is admitted: a cancel while waiting on
+        // the limiter must not spend local quota.
+        self.cfg.quota.reserve(cost)?;
+        let result = self.request_once(endpoint, params).await.and_then(|bytes| {
+            serde_json::from_slice::<T>(&bytes)
+                .map_err(|e| ProviderError::Malformed(truncate(&e.to_string(), 200)))
+        });
+        match result {
+            Ok(value) => {
+                attempt.success();
+                Ok(value)
             }
-            self.cfg.quota.reserve(cost)?;
-            self.limiter.until_ready().await;
-            let result = self.request_once(endpoint, params).await.and_then(|bytes| {
-                serde_json::from_slice::<T>(&bytes)
-                    .map_err(|e| ProviderError::Malformed(truncate(&e.to_string(), 200)))
-            });
-            match result {
-                Ok(value) => {
-                    self.breaker.record_success();
-                    return Ok(value);
+            Err(err) => {
+                if err.trips_breaker() {
+                    attempt.failure();
+                } else {
+                    attempt.neutral();
                 }
-                Err(err) => {
-                    if err.trips_breaker() {
-                        self.breaker.record_failure();
-                    } else {
-                        self.breaker.record_neutral();
-                    }
-                    if err == ProviderError::QuotaExhausted {
-                        self.cfg.quota.mark_exhausted();
-                    }
-                    if err.is_retryable() && attempt < self.cfg.retry_attempts {
-                        let delay = match &err {
-                            ProviderError::RateLimited {
-                                retry_after: Some(d),
-                            } => (*d).min(Duration::from_secs(30)),
-                            _ => backoff_delay(
-                                attempt,
-                                Duration::from_millis(500),
-                                Duration::from_secs(10),
-                            ),
-                        };
-                        tracing::warn!(endpoint, attempt, error = %err, "retrying provider request");
-                        tokio::time::sleep(delay).await;
-                        attempt += 1;
-                        continue;
-                    }
-                    return Err(err);
+                if err == ProviderError::QuotaExhausted {
+                    self.cfg.quota.mark_exhausted();
                 }
+                Err(err)
             }
         }
     }
@@ -128,6 +117,7 @@ impl YoutubeDataApiProvider {
             .cfg
             .http
             .get(url)
+            .timeout(self.cfg.request_timeout)
             .header("Accept", "application/json")
             .send()
             .await

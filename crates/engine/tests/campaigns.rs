@@ -25,10 +25,11 @@ impl EventSink for Recorder {
 }
 
 struct Harness {
-    _dir: tempfile::TempDir,
-    path: std::path::PathBuf,
     engine: Arc<Engine>,
     events: Arc<Recorder>,
+    path: std::path::PathBuf,
+    /// Dropped last so the engine releases the database file first.
+    _dir: tempfile::TempDir,
 }
 
 async fn harness_at(dir: tempfile::TempDir, opts: MockOptions, settings: AppSettings) -> Harness {
@@ -57,10 +58,10 @@ async fn harness_at(dir: tempfile::TempDir, opts: MockOptions, settings: AppSett
     .await
     .unwrap();
     Harness {
-        _dir: dir,
-        path,
         engine,
         events,
+        path,
+        _dir: dir,
     }
 }
 
@@ -428,6 +429,243 @@ async fn pause_resume_and_stop() {
             "missing {expected:?} in {states:?}"
         );
     }
+    // Durable quota accounting only includes requests that produced an
+    // outcome; cancelled waits are not invented as spend. Log and counter agree.
+    let logged = scalar(
+        db,
+        "SELECT COALESCE(SUM(quota_cost), 0) FROM provider_logs WHERE campaign_id = ?1",
+        c.id,
+    )
+    .await;
+    let counted = h.engine.get_campaign(c.id).await.unwrap().quota_units_used;
+    assert_eq!(logged, counted);
+    let cancelled = scalar(
+        db,
+        "SELECT COUNT(*) FROM provider_logs WHERE campaign_id = ?1 AND error_code = 'cancelled'",
+        c.id,
+    )
+    .await;
+    assert_eq!(cancelled, 0, "cancels must not invent provider log spend");
+}
+
+/// Wraps the mock provider and records the peak number of concurrent calls.
+struct Counting {
+    inner: MockProvider,
+    now: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+}
+
+impl Counting {
+    async fn track<T>(&self, f: impl std::future::Future<Output = T>) -> T {
+        use std::sync::atomic::Ordering::SeqCst;
+        let n = self.now.fetch_add(1, SeqCst) + 1;
+        self.peak.fetch_max(n, SeqCst);
+        let out = f.await;
+        self.now.fetch_sub(1, SeqCst);
+        out
+    }
+}
+
+#[async_trait::async_trait]
+impl ynh_providers::YoutubeProvider for Counting {
+    fn capabilities(&self) -> ynh_providers::ProviderCapabilities {
+        self.inner.capabilities()
+    }
+    fn quota_status(&self) -> ynh_providers::QuotaStatus {
+        self.inner.quota_status()
+    }
+    async fn search_videos(
+        &self,
+        r: &ynh_providers::SearchRequest,
+    ) -> Result<ynh_providers::SearchPage<ynh_domain::Video>, ynh_providers::ProviderError> {
+        self.track(self.inner.search_videos(r)).await
+    }
+    async fn search_channels(
+        &self,
+        r: &ynh_providers::SearchRequest,
+    ) -> Result<ynh_providers::SearchPage<ynh_domain::Channel>, ynh_providers::ProviderError> {
+        self.track(self.inner.search_channels(r)).await
+    }
+    async fn get_channels(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<ynh_domain::Channel>, ynh_providers::ProviderError> {
+        self.track(self.inner.get_channels(ids)).await
+    }
+    async fn get_videos(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<ynh_domain::Video>, ynh_providers::ProviderError> {
+        self.track(self.inner.get_videos(ids)).await
+    }
+    async fn get_playlist_items(
+        &self,
+        id: &str,
+        token: Option<&str>,
+        max: u32,
+    ) -> Result<ynh_providers::SearchPage<ynh_providers::PlaylistEntry>, ynh_providers::ProviderError>
+    {
+        self.track(self.inner.get_playlist_items(id, token, max))
+            .await
+    }
+    async fn get_channel_playlists(
+        &self,
+        id: &str,
+        token: Option<&str>,
+    ) -> Result<ynh_providers::SearchPage<ynh_domain::Playlist>, ynh_providers::ProviderError> {
+        self.track(self.inner.get_channel_playlists(id, token))
+            .await
+    }
+    async fn check_connection(&self) -> Result<(), ynh_providers::ProviderError> {
+        self.inner.check_connection().await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shrinking_request_slots_takes_effect_while_running() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path().join("engine.db"), DbOptions::default()).unwrap();
+    let settings = AppSettings {
+        max_concurrent_requests: 8,
+        ..mock_settings()
+    };
+    let s = settings.clone();
+    db.write(1, move |c| ynh_storage::settings::save_app_settings(c, &s))
+        .await
+        .unwrap();
+    let provider = Arc::new(Counting {
+        inner: MockProvider::new(
+            MockOptions {
+                latency: Duration::from_millis(40),
+                max_pages: 4,
+                ..Default::default()
+            },
+            Arc::new(QuotaTracker::new(1_000_000, 0)),
+        ),
+        now: Default::default(),
+        peak: Default::default(),
+    });
+    let engine = Engine::with_provider(
+        EngineDeps {
+            db,
+            events: Arc::new(Recorder::default()),
+            secrets: Arc::new(MemorySecretStore::default()),
+            http: reqwest::Client::new(),
+            registry: ProviderRegistry::default(),
+            youtube_base_url: None,
+        },
+        provider.clone(),
+    )
+    .await
+    .unwrap();
+    // Two campaigns share the global limit; each alone claims at most 8 jobs,
+    // so only together can they exceed the limit while it is being resized.
+    let mut ids = Vec::new();
+    for prefix in ["topic", "subject"] {
+        let keywords: Vec<String> = (0..24).map(|i| format!("{prefix} {i}")).collect();
+        let refs: Vec<&str> = keywords.iter().map(String::as_str).collect();
+        let c = engine
+            .create_campaign(config(1_000_000, &refs))
+            .await
+            .unwrap();
+        engine.start_campaign(c.id).await.unwrap();
+        ids.push(c.id);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        provider.peak.load(SeqCst) > 2,
+        "campaigns used the wide limit"
+    );
+
+    provider.peak.store(provider.now.load(SeqCst), SeqCst);
+    engine
+        .save_settings(AppSettings {
+            max_concurrent_requests: 2,
+            ..settings
+        })
+        .await
+        .unwrap();
+    // Requests admitted under the old limit finish within one latency period;
+    // nothing new may start alongside them.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let transition_peak = provider.peak.load(SeqCst);
+    assert!(
+        transition_peak <= 8,
+        "{transition_peak} concurrent requests while draining the old limit of 8"
+    );
+    provider.peak.store(0, SeqCst);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let peak = provider.peak.load(SeqCst);
+    for id in &ids {
+        let _ = engine.stop_campaign(*id).await;
+    }
+    for id in ids {
+        wait_for(
+            &engine,
+            id,
+            &[CampaignState::Stopped, CampaignState::Completed],
+            Duration::from_secs(10),
+        )
+        .await;
+    }
+    assert!(peak >= 1, "work continued after shrinking");
+    assert!(
+        peak <= 2,
+        "observed {peak} concurrent requests with a limit of 2"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_provider_reloads_that_providers_quota() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path().join("engine.db"), DbOptions::default()).unwrap();
+    let s = mock_settings();
+    db.write(1, move |c| {
+        ynh_storage::settings::save_app_settings(c, &s)?;
+        ynh_storage::maintenance::log_provider_call(
+            c, None, "mock", "search", None, 9_000, None, 1,
+        )?;
+        ynh_storage::maintenance::log_provider_call(
+            c,
+            None,
+            "youtube_data_api_v3",
+            "search",
+            None,
+            100,
+            None,
+            1,
+        )
+    })
+    .await
+    .unwrap();
+    let engine = Engine::new(EngineDeps {
+        db,
+        events: Arc::new(Recorder::default()),
+        secrets: Arc::new(MemorySecretStore::default()),
+        http: reqwest::Client::new(),
+        registry: ProviderRegistry::default(),
+        youtube_base_url: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(engine.quota_status().used_units, 9_000);
+    let real = AppSettings {
+        provider: ProviderKind::YoutubeDataApi,
+        ..mock_settings()
+    };
+    engine.save_settings(real).await.unwrap();
+    assert_eq!(
+        engine.quota_status().used_units,
+        100,
+        "mock usage must not count against the real API budget"
+    );
+    assert!(!engine.provider_info().has_api_key);
+    engine.set_api_key("AIzaTestKeyForUnitTests").await.unwrap();
+    assert!(engine.provider_info().has_api_key);
+    assert!(engine.provider_info().configured);
+    engine.save_settings(mock_settings()).await.unwrap();
+    assert_eq!(engine.quota_status().used_units, 9_000);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -566,6 +804,8 @@ async fn crash_recovery_resumes_interrupted_campaign() {
         })
         .await
         .unwrap();
+        // Drop the engine first so Drop cancels the maintenance task; then close.
+        drop(engine);
         db.close().await;
     }
     // "Restart" the application.

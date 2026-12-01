@@ -31,7 +31,9 @@ impl Default for DbOptions {
 }
 
 type Finisher = Box<dyn FnOnce(Option<String>) + Send>;
-type WriteFn = Box<dyn FnOnce(&Connection) -> (bool, Finisher) + Send>;
+/// Receives the writer connection, or the error that prevented the operation
+/// from running (failed `BEGIN`/`SAVEPOINT`), so every caller gets a real reply.
+type WriteFn = Box<dyn FnOnce(std::result::Result<&Connection, &str>) -> (bool, Finisher) + Send>;
 
 enum Message {
     Op { weight: usize, run: WriteFn },
@@ -74,8 +76,9 @@ struct Inner {
 }
 
 impl Drop for Inner {
-    /// The last handle releases the writer connection synchronously so the file
-    /// can be reopened (with other options or by another process) immediately.
+    /// The last handle releases the writer connection so the file can be
+    /// reopened. Prefer [`Database::close`] from async code; this path exists
+    /// for tests and forgotten shutdowns.
     fn drop(&mut self) {
         let (closed, _) = mpsc::channel(1);
         drop(std::mem::replace(&mut self.tx, closed));
@@ -86,7 +89,23 @@ impl Drop for Inner {
             .take();
         // A write closure could own the last handle; never join from inside
         // the writer thread itself.
-        if let Some(h) = handle.filter(|h| h.thread().id() != std::thread::current().id()) {
+        let Some(h) = handle.filter(|h| h.thread().id() != std::thread::current().id()) else {
+            return;
+        };
+        // Joining on a Tokio worker stalls the runtime (the writer may itself
+        // be waiting on work scheduled onto that runtime). Park the join on a
+        // dedicated thread and wait for it there instead.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let done = std::sync::mpsc::channel();
+            let (tx, rx) = done;
+            let _ = std::thread::Builder::new()
+                .name("ynh-db-join".into())
+                .spawn(move || {
+                    let _ = h.join();
+                    let _ = tx.send(());
+                });
+            let _ = rx.recv_timeout(Duration::from_secs(30));
+        } else {
             let _ = h.join();
         }
     }
@@ -187,7 +206,11 @@ impl Database {
     {
         let (reply_tx, reply_rx) = oneshot::channel::<Result<T>>();
         let run: WriteFn = Box::new(move |conn| {
-            let result = f(conn);
+            let result = match conn {
+                Ok(conn) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(conn)))
+                    .unwrap_or_else(|_| Err(StorageError::Task("write operation panicked".into()))),
+                Err(e) => Err(StorageError::Commit(e.to_string())),
+            };
             let ok = result.is_ok();
             let finisher: Finisher = Box::new(move |commit_error| {
                 let _ = reply_tx.send(match commit_error {
@@ -385,25 +408,24 @@ fn run_batch(conn: &Connection, batch: Vec<(usize, WriteFn)>, stats: &WriterStat
     let mut finishers: Vec<Finisher> = Vec::with_capacity(batch.len());
     if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
         let msg = e.to_string();
+        stats
+            .failed_ops
+            .fetch_add(batch.len() as u64, Ordering::Relaxed);
         for (_, run) in batch {
-            // Run nothing; report the failure to every caller.
-            let (_, fin) = run_noop_failure(run);
-            fin(Some(msg.clone()));
+            let (_, fin) = run(Err(&msg));
+            fin(None);
         }
         return;
     }
     let mut records = 0u64;
     for (w, run) in batch {
-        if conn.execute_batch("SAVEPOINT op").is_err() {
-            let (_, fin) = run_noop_failure(run);
+        if let Err(e) = conn.execute_batch("SAVEPOINT op") {
+            stats.failed_ops.fetch_add(1, Ordering::Relaxed);
+            let (_, fin) = run(Err(&e.to_string()));
             finishers.push(fin);
             continue;
         }
-        let (ok, fin) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(conn)))
-            .unwrap_or_else(|_| {
-                let fin: Finisher = Box::new(|_| {});
-                (false, fin)
-            });
+        let (ok, fin) = run(Ok(conn));
         if ok {
             let _ = conn.execute_batch("RELEASE op");
             records += w as u64;
@@ -427,13 +449,6 @@ fn run_batch(conn: &Connection, batch: Vec<(usize, WriteFn)>, stats: &WriterStat
     for fin in finishers {
         fin(commit_error.clone());
     }
-}
-
-/// Drops an op without running it; dropping its reply sender makes the caller
-/// observe `WriterClosed`.
-fn run_noop_failure(run: WriteFn) -> (bool, Finisher) {
-    drop(run);
-    (false, Box::new(|_| {}))
 }
 
 #[cfg(test)]
@@ -512,6 +527,48 @@ mod tests {
             db.write(1, |_| Ok(())).await,
             Err(StorageError::WriterClosed)
         ));
+    }
+
+    #[tokio::test]
+    async fn panicking_write_reports_an_error_and_spares_its_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path().join("t.db"), DbOptions::default()).unwrap();
+        let mut handles = Vec::new();
+        for i in 0..20 {
+            let db = db.clone();
+            handles.push(tokio::spawn(async move {
+                db.write(1, move |c| {
+                    c.execute(
+                        "INSERT INTO application_settings(key, value, updated_at) VALUES (?1, 'x', 0)",
+                        [format!("p{i}")],
+                    )?;
+                    assert!(i != 7, "simulated bug");
+                    Ok(())
+                })
+                .await
+            }));
+        }
+        let mut panicked = 0;
+        for h in handles {
+            match h.await.unwrap() {
+                Ok(()) => {}
+                Err(StorageError::Task(m)) if m.contains("panicked") => panicked += 1,
+                Err(e) => panic!("unexpected error: {e}"),
+            }
+        }
+        assert_eq!(panicked, 1);
+        let n: i64 = db
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM application_settings WHERE key LIKE 'p%'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(n, 19, "the panicking op is rolled back to its savepoint");
+        db.write(1, |_| Ok(())).await.expect("writer still alive");
     }
 
     #[tokio::test]

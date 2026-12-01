@@ -256,10 +256,9 @@ fn next_page(
     if page_index + 1 >= ctx.config.max_pages_per_keyword {
         return Ok(());
     }
-    let qualified: i64 = conn
-        .prepare_cached("SELECT qualified_channels FROM campaigns WHERE id = ?1")?
-        .query_row([ctx.campaign_id], |r| r.get(0))?;
-    if qualified >= i64::from(ctx.config.target_channels) {
+    if campaigns::qualified_channels(conn, ctx.campaign_id)?
+        >= i64::from(ctx.config.target_channels)
+    {
         return Ok(());
     }
     jobs::enqueue(

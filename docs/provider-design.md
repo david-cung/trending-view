@@ -34,25 +34,43 @@ Google Cloud project). The Campaign form shows the worst-case search cost:
 ### Request path
 
 ```
-breaker.allow()? → quota.reserve(cost)? → rate limiter → GET (rustls, timeout)
+rate limiter → breaker.try_acquire()? → quota.reserve(cost)?
+   → GET (rustls, per-request timeout = request_timeout_secs)
    → stream body with max_response_bytes cap → classify status → parse JSON
 ```
 
-- **Quota** (`QuotaTracker`): a local estimate shared by all campaigns. Units
-  are reserved *before* each attempt (failed requests also cost quota). The
-  provider is the source of truth: a `quotaExceeded`/`dailyLimitExceeded`
-  response marks the day exhausted regardless of the estimate. Usage for the
-  current quota day is restored from `provider_logs` on startup.
+Every provider call is **exactly one HTTP request**. Retrying is the job
+queue's responsibility (see *Retries*); the provider never retries, so one job
+attempt = one charged request = one `provider_logs` row.
+
+- **Quota** (`QuotaTracker`): a local estimate shared by all campaigns of the
+  active provider. Units are reserved once the rate limiter admits the request
+  and before it is sent (failed requests also cost quota). The provider is the
+  source of truth: a `quotaExceeded`/`dailyLimitExceeded` response marks the
+  day exhausted regardless of the estimate. Usage for the current quota day is
+  restored from `provider_logs` on startup **and when the provider is switched**
+  (mock and real usage are tracked separately). Requests cancelled mid-flight
+  by pause/stop/shutdown are logged as charged (`error_code = 'cancelled'`),
+  because the API may already have counted them; the log therefore errs on the
+  high side and always matches the campaign's `quota_units_used`.
 - **Quota day**: YouTube resets at midnight Pacific Time. The app uses a fixed
   UTC-8 offset (ignores DST), so during daylight saving time it considers the
   reset one hour later than it really happens — never earlier.
 - **Rate limit**: GCRA limiter (`governor`) at `requests_per_second`.
-- **Retries**: transient errors, timeouts, 5xx and `rateLimitExceeded` are
-  retried up to `retry_attempts` with bounded exponential backoff with jitter
-  (500 ms base, 10 s cap); `Retry-After` is honoured up to 30 s.
+- **Retries** (one layer, in the persistent job queue): transient errors,
+  timeouts, 5xx and `rateLimitExceeded` fail the job attempt; it is retried up
+  to `retry_attempts` times with exponential backoff and jitter (5 s base,
+  10 min cap), never earlier than `Retry-After` (capped at 1 h). Attempts and
+  backoff survive restarts. An earlier design also retried inside the provider,
+  which multiplied to (retries + 1)² requests per job (16 by default, i.e. up
+  to 1 600 units for one search page) and made the logged quota lower than the
+  real spend.
 - **Circuit breaker**: 5 consecutive failures open the circuit for 60 s, then one
   trial request is allowed (half-open). Quota and credential errors do not count
-  as failures.
+  as failures. Admission is an RAII `Attempt`: if a trial request is cancelled
+  or rejected locally (quota) without an outcome, dropping it frees the trial
+  slot. Previously such a trial left the breaker refusing every request until
+  the provider was rebuilt.
 - **Response cap**: bodies above `max_response_bytes` (default 8 MiB) are
   rejected while streaming.
 
@@ -61,13 +79,13 @@ breaker.allow()? → quota.reserve(cost)? → rate limiter → GET (rustls, time
 | Response | `ProviderError` | Engine reaction |
 | --- | --- | --- |
 | 403 `quotaExceeded` / `dailyLimitExceeded` | `QuotaExhausted` | job returns to queue *without* consuming an attempt; campaign → `QUOTA_EXHAUSTED` (state persisted) |
-| 403 `rateLimitExceeded` / `userRateLimitExceeded`, 429 | `RateLimited` | retry with backoff |
+| 403 `rateLimitExceeded` / `userRateLimitExceeded`, 429 | `RateLimited` | job retried after max(backoff, `Retry-After`) |
 | 400 `keyInvalid`, 401, 403 `keyExpired` | `InvalidCredentials` | campaign → `FAILED` with a clear message |
 | (no key stored) | `NotConfigured` | campaign → `FAILED`: "Provider not configured" |
 | circuit open | `CircuitOpen` | job released back to the queue without consuming an attempt |
 | 400 other | `BadRequest` | job fails (no retry) |
 | 404 / empty `items` | — | ids recorded as unavailable |
-| 5xx, network, timeout | `Transient` / `Timeout` | retry, then job fails; campaign continues |
+| 5xx, network, timeout | `Transient` / `Timeout` | job retried with backoff, then fails; campaign continues |
 
 ### Data mapping notes
 
@@ -87,6 +105,9 @@ breaker.allow()? → quota.reserve(cost)? → rate limiter → GET (rustls, time
 The API key is stored with the OS credential store (`keyring` crate: macOS
 Keychain, Windows Credential Manager, Linux Secret Service) under service
 `youtube-niche-harvester`. It is never written to SQLite, config files or logs.
+Credential-store calls run on the blocking thread pool (they can block or show
+an OS prompt) and only when the key or provider changes; "is a key stored" is
+cached in memory, so status polling never touches the keychain.
 It travels only as the `key` query parameter over HTTPS; HTTP errors are logged
 `without_url()` and provider log messages are truncated and contain no URLs.
 

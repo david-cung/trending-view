@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use ynh_domain::{is_allowed_external_url, AppSettings};
 use ynh_engine::{ProviderInfo, RuntimeSnapshot};
@@ -72,13 +72,13 @@ pub async fn provider_info(state: State<'_, AppState>) -> CmdResult<ProviderInfo
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn set_api_key(state: State<'_, AppState>, api_key: String) -> CmdResult<ProviderInfo> {
-    state.engine.set_api_key(&api_key)?;
+    state.engine.set_api_key(&api_key).await?;
     Ok(state.engine.provider_info())
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn delete_api_key(state: State<'_, AppState>) -> CmdResult<ProviderInfo> {
-    state.engine.delete_api_key()?;
+    state.engine.delete_api_key().await?;
     Ok(state.engine.provider_info())
 }
 
@@ -128,7 +128,10 @@ pub struct SystemSnapshot {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn system_snapshot(state: State<'_, AppState>) -> CmdResult<SystemSnapshot> {
+pub async fn system_snapshot(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> CmdResult<SystemSnapshot> {
     let path = state.db_path.clone();
     let (requests, database) = state
         .engine
@@ -140,14 +143,19 @@ pub async fn system_snapshot(state: State<'_, AppState>) -> CmdResult<SystemSnap
             ))
         })
         .await?;
-    let resources = lock(&state.monitor).sample();
+    // Refreshing the process table walks every process on the system; keep it
+    // off the async workers.
+    let resources =
+        tokio::task::spawn_blocking(move || lock(&app.state::<AppState>().monitor).sample())
+            .await
+            .map_err(|e| CmdError::internal(e.to_string()))?;
     Ok(SystemSnapshot {
         resources,
         runtime: state.engine.runtime_snapshot(),
         requests,
         database,
         uptime_secs: state.started_at.elapsed().as_secs(),
-        quota: state.engine.provider_info().quota,
+        quota: state.engine.quota_status(),
     })
 }
 

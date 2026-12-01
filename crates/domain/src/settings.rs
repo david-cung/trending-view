@@ -32,6 +32,8 @@ pub struct AppSettings {
     pub write_queue_capacity: u32,
     /// Records grouped into a single write transaction.
     pub db_batch_size: u32,
+    /// Job-level retries for retryable provider errors. The provider itself
+    /// never retries, so each attempt is exactly one (logged, charged) request.
     pub retry_attempts: u32,
     pub request_timeout_secs: u32,
     pub max_response_bytes: u64,

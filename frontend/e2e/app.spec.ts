@@ -19,7 +19,7 @@ test('dashboard shows mock provider and virtualized results', async ({ page }) =
 })
 
 test('starting a campaign creates it, starts it and shows live progress', async ({ page }) => {
-  await page.getByLabel('Niche').selectOption('gaming')
+  await page.getByTestId('niche-sidebar').getByRole('button', { name: /Gaming/ }).click()
   await page.getByTestId('start-campaign').click()
   await expect(page.getByTestId('progress-panel')).toContainText('Running')
   await expect(page.getByTestId('progress-panel')).toContainText('42 / 100')

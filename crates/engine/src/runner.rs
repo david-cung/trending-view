@@ -106,9 +106,20 @@ async fn run(
     stop: CancellationToken,
     shutdown: CancellationToken,
 ) {
-    if let Err(e) = run_inner(&shared, id, &pause, &stop, &shutdown).await {
-        tracing::error!(campaign = id, error = %e, "campaign runner failed");
-        let msg = e.to_string();
+    // The orchestrator runs in its own task so a panic surfaces as a JoinError
+    // here: the campaign is failed and its runner slot released instead of the
+    // campaign staying registered as running forever.
+    let inner = tokio::spawn({
+        let shared = shared.clone();
+        async move { run_inner(&shared, id, &pause, &stop, &shutdown).await }
+    });
+    let outcome = match inner.await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(e) if e.is_panic() => Err("internal error: campaign runner panicked".into()),
+        Err(e) => Err(format!("campaign runner aborted: {e}")),
+    };
+    if let Err(msg) = outcome {
+        tracing::error!(campaign = id, error = %msg, "campaign runner failed");
         let m = msg.clone();
         let _ = shared
             .db
@@ -216,7 +227,7 @@ async fn run_inner(
 
         let qualified = shared
             .db
-            .read(move |c| Ok(campaigns::get(c, id)?.qualified_channels))
+            .read(move |c| campaigns::qualified_channels(c, id))
             .await?;
         let target_reached = qualified >= target;
         let free = max_inflight.saturating_sub(inflight.len());
@@ -227,7 +238,7 @@ async fn run_inner(
                 .await?;
             let mut iter = claimed.into_iter();
             while let Some(job) = iter.next() {
-                let slots = shared.slots();
+                let slots = shared.slots.clone();
                 let permit = tokio::select! {
                     p = slots.acquire_owned() => p.ok(),
                     _ = stop.cancelled() => None,
@@ -483,6 +494,11 @@ async fn execute(
     let job_id = job.id;
 
     let Some(result) = result else {
+        // Cancelled before the provider future finished. Do not invent quota
+        // spend here: many cancels happen while waiting on the rate limiter or
+        // mock latency, before any HTTP request is admitted. Units the provider
+        // already reserved stay in the in-memory tracker for this session;
+        // durable logs only record requests that produced an outcome.
         let now = now_ts();
         let _ = shared
             .db
@@ -572,7 +588,12 @@ async fn execute(
                 ProviderError::NotConfigured(m) => Some(Halt::Fatal(format!("Provider not configured: {m}"))),
                 _ => None,
             };
-            let release_only = halt.is_some() || matches!(err, ProviderError::CircuitOpen);
+            let release_only =
+                err.is_fatal_for_campaign() || matches!(err, ProviderError::CircuitOpen);
+            let retry_after = match &err {
+                ProviderError::RateLimited { retry_after } => *retry_after,
+                _ => None,
+            };
             let permanent = matches!(
                 err,
                 ProviderError::BadRequest(_)
@@ -607,6 +628,11 @@ async fn execute(
                             attempts.max(0) as u32,
                             Duration::from_secs(5),
                             Duration::from_secs(600),
+                        )
+                        .max(
+                            retry_after
+                                .unwrap_or_default()
+                                .min(Duration::from_secs(3600)),
                         );
                         jobs::fail(c, job_id, &message, now + delay.as_secs() as i64)?;
                     }

@@ -59,9 +59,10 @@ async fn open_database(path: &Path) -> Result<Database, Box<dyn std::error::Erro
     Ok(Database::open(path, wanted)?)
 }
 
-fn http_client(timeout_secs: u32) -> reqwest::Client {
+/// Request deadlines come from settings and are applied per request by the
+/// provider, so they change without rebuilding this client.
+fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(u64::from(timeout_secs)))
         .connect_timeout(Duration::from_secs(10))
         .pool_max_idle_per_host(8)
         .user_agent(concat!("YouTubeNicheHarvester/", env!("CARGO_PKG_VERSION")))
@@ -82,12 +83,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let engine = tauri::async_runtime::block_on(async {
         let db = open_database(&db_path).await?;
-        let settings = db.read(ynh_storage::settings::load_app_settings).await?;
         let deps = EngineDeps {
             db,
             events: Arc::new(events::TauriSink(handle)),
             secrets: Arc::new(secrets::OsKeyring),
-            http: http_client(settings.request_timeout_secs),
+            http: http_client(),
             registry: ProviderRegistry::default(),
             youtube_base_url: None,
         };
@@ -200,7 +200,7 @@ pub fn run() {
 
 async fn shutdown(handle: &tauri::AppHandle) {
     if let Some(state) = handle.try_state::<AppState>() {
-        for flag in state::lock(&state.exports).values() {
+        for flag in state::lock(&state.exports).running.values() {
             flag.store(true, Ordering::Relaxed);
         }
         state.engine.shutdown().await;

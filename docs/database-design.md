@@ -23,7 +23,10 @@ cache peaked at 670 MB RSS.)
 (`write_queue_capacity`); senders await when it is full (backpressure). The
 writer drains up to `batch_weight` (≈ records) worth of operations into one
 transaction; each operation runs inside its own `SAVEPOINT`, so a failing
-operation rolls back alone while the rest of the group commits. A passive WAL
+or panicking operation rolls back alone while the rest of the group commits,
+and its caller receives the actual error (a panic becomes
+`StorageError::Task`, a failed `BEGIN`/`SAVEPOINT` becomes
+`StorageError::Commit`). A passive WAL
 checkpoint runs after ≥ 30 s of activity when the queue is empty; shutdown
 (`Database::close` or dropping the last handle) flushes the queue, runs
 `wal_checkpoint(TRUNCATE)` and `PRAGMA optimize`, and joins the writer thread.
@@ -43,6 +46,7 @@ supports fails with `SchemaTooNew` instead of risking corruption.
 | 3 `row_counts` | trigger-maintained exact counters for the dashboard |
 | 4 `country_subs_index` | `(declared_country, COALESCE(subscriber_count, -1), id)` replaces the single-column country index |
 | 5 `niche_counts` | per-niche channel counters (`niche:<id>`) maintained by `channel_niches` triggers |
+| 6 `retention_indexes` | partial indexes `COALESCE(last_refreshed_at, first_discovered_at) WHERE source = 'youtube_data_api_v3'` on channels and videos for the stale-data count/purge (mock and synthetic rows are not indexed); partial index on `provider_logs(id) WHERE status = 'error'` for the errors-only log view |
 
 ## Schema
 
@@ -74,7 +78,9 @@ Timestamps are unix seconds (UTC). Unknown statistics are `NULL`, never `0`.
   `filtered` | `unavailable`) and the representative video that matched.
 - `campaign_videos` — videos seen by a campaign.
 - `crawl_jobs` — persistent queue: `UNIQUE(campaign_id, job_key)` makes
-  enqueueing idempotent; claim order by `(status, priority, next_run_at, id)`.
+  enqueueing idempotent; claims walk `idx_crawl_jobs_claim (campaign_id,
+  status, priority, next_run_at, id)` in index order (`ORDER BY priority,
+  next_run_at, id`), so a claim never sorts the campaign's due jobs.
 - `crawl_checkpoints` — next page token and pages fetched per
   keyword × search kind, so a resumed campaign continues where it stopped.
 
@@ -100,7 +106,8 @@ LIMIT :limit
 
 The cursor `{key, id}` is returned with each page; there is no `OFFSET`
 anywhere. Index usage is asserted in tests with `EXPLAIN QUERY PLAN`
-(`sorted_pages_use_indexes`, `small_channel_hits_walk_the_ratio_index`).
+(`sorted_pages_use_indexes`, `small_channel_hits_walk_the_ratio_index`,
+`maintenance_queries_use_indexes` for job claims, retention and logs).
 
 Range filters are written against the same expressions
 (`COALESCE(c.subscriber_count, -1) BETWEEN ? AND ?`) so they can use the index.
@@ -134,9 +141,17 @@ FTS syntax cannot be injected.
 Search combined with a sort uses the plan choice above (`query::fts_filter`):
 rare terms drive from the FTS rowid list; common terms are written
 `+v.id IN (…)` so SQLite walks the sort index and probes the materialized match
-list. `search_plans_agree_with_brute_force` checks that both plans — for search
+list. (An EXISTS-per-row FTS probe was measured ~100× slower; TEMP hit tables
+cannot run on the read-only reader pool.)
+`search_plans_agree_with_brute_force` checks that both plans — for search
 and for the country filter — return exactly the brute-force result across
 keyset pages.
+
+Video **list** queries select `NULL` for `description` unless
+`VideoQuery.include_descriptions` is true (exports set this when the user opts
+in). Channel lists never include descriptions; the detail drawer loads them on
+demand. This keeps IPC pages ~100 KiB smaller per 50 rows when descriptions are
+~2 KiB each (measured).
 
 ### Counters
 

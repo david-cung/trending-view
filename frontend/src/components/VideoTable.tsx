@@ -149,7 +149,7 @@ export function VideoTable({ query, toolbar, emptyText }: { query: VideoQuery; t
 
   const scrollRef = useRef<HTMLDivElement>(null)
   // eslint-disable-next-line react-hooks/incompatible-library
-  const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => scrollRef.current, estimateSize: () => 56, overscan: 12 })
+  const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => scrollRef.current, estimateSize: () => 48, overscan: 14 })
   const items = virtualizer.getVirtualItems()
   const lastIndex = items.at(-1)?.index ?? 0
   useEffect(() => {
@@ -158,13 +158,13 @@ export function VideoTable({ query, toolbar, emptyText }: { query: VideoQuery; t
 
   const selectedIds = [...selected]
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/40">
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 px-3 py-2">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-[#1e2a3d] bg-[#0d1524]/70">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#1e2a3d] px-2.5 py-1.5">
         {toolbar}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-1.5">
           {selected.size > 0 && (
             <>
-              <span className="text-xs text-slate-400">
+              <span className="text-[11px] text-slate-400">
                 {selected.size} {t('common.selected')}
               </span>
               <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
@@ -176,7 +176,7 @@ export function VideoTable({ query, toolbar, emptyText }: { query: VideoQuery; t
           <ExportMenu label={t('export.filtered')} scope={() => ({ entity: 'videos', query: { ...fullQuery, cursor: null } })} disabled={rows.length === 0} />
         </div>
       </div>
-      <div className="grid items-center gap-3 border-b border-slate-800 bg-slate-950/40 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500" style={{ gridTemplateColumns: template }}>
+      <div className="grid items-center gap-2 border-b border-[#1e2a3d] bg-[#070b14]/60 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500" style={{ gridTemplateColumns: template }}>
         {columns.map((c) => (
           <div key={c.id} className={cn('min-w-0', c.align === 'right' && 'text-right')}>
             {c.header}
@@ -197,7 +197,7 @@ export function VideoTable({ query, toolbar, emptyText }: { query: VideoQuery; t
             {items.map((vi) => {
               const v = rows[vi.index]
               return (
-                <div key={v.id} className={cn('absolute left-0 grid w-full items-center gap-3 border-b border-slate-800/60 px-3 text-sm hover:bg-slate-800/30', v.hidden && 'opacity-50')} style={{ gridTemplateColumns: template, height: vi.size, transform: `translateY(${vi.start}px)` }}>
+                <div key={v.id} className={cn('absolute left-0 grid w-full items-center gap-2 border-b border-[#1e2a3d]/50 px-2.5 text-[12px] hover:bg-[#152033]/70', v.hidden && 'opacity-50')} style={{ gridTemplateColumns: template, height: vi.size, transform: `translateY(${vi.start}px)` }}>
                   {columns.map((c) => (
                     <div key={c.id} className={cn('min-w-0', c.align === 'right' && 'text-right')}>
                       {c.cell(v)}
@@ -209,13 +209,13 @@ export function VideoTable({ query, toolbar, emptyText }: { query: VideoQuery; t
           </div>
         )}
       </div>
-      <div className="flex items-center justify-between border-t border-slate-800 px-3 py-1.5 text-[11px] text-slate-500">
+      <div className="flex items-center justify-between border-t border-[#1e2a3d] px-2.5 py-1 text-[10px] text-slate-500">
         <span>
           {t('common.showing')} {rows.length.toLocaleString(locale)} {t('common.loaded')}
           {pages.hasNextPage && ` · ${t('common.more')}`}
           {truncated && ` · ${t('common.limitReached', { n: maxRows.toLocaleString(locale) })}`}
         </span>
-        <span>{t('dash.sampleNote')}</span>
+        <span className="truncate pl-2">{t('dash.sampleNote')}</span>
       </div>
     </div>
   )

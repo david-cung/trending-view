@@ -10,6 +10,25 @@ import { Badge, Field, Input, Select, Textarea } from './ui'
 
 type Props = { config: CampaignConfig; onChange: (c: CampaignConfig) => void }
 
+const REGION_LABELS: Record<string, string> = {
+  US: 'United States (US)',
+  GB: 'United Kingdom (GB)',
+  CA: 'Canada (CA)',
+  AU: 'Australia (AU)',
+  IN: 'India (IN)',
+  VN: 'Vietnam (VN)',
+  JP: 'Japan (JP)',
+  KR: 'South Korea (KR)',
+  DE: 'Germany (DE)',
+  FR: 'France (FR)',
+  ES: 'Spain (ES)',
+  BR: 'Brazil (BR)',
+  MX: 'Mexico (MX)',
+  ID: 'Indonesia (ID)',
+  PH: 'Philippines (PH)',
+  TH: 'Thailand (TH)',
+}
+
 export function RegionSelect({ config, onChange }: Props) {
   const { t } = useT()
   return (
@@ -18,7 +37,7 @@ export function RegionSelect({ config, onChange }: Props) {
         <option value="">{t('common.any')}</option>
         {REGIONS.map((r) => (
           <option key={r} value={r}>
-            {r}
+            {REGION_LABELS[r] ?? r}
           </option>
         ))}
       </Select>
@@ -69,7 +88,14 @@ export function TargetInput({ config, onChange }: Props) {
   )
 }
 
-export function AdvancedCampaignFields({ config, onChange, keywordText, onKeywordText }: Props & { keywordText: string; onKeywordText: (s: string) => void }) {
+export function AdvancedCampaignFields({
+  config,
+  onChange,
+  keywordText,
+  onKeywordText,
+  showKeywords = true,
+  showNiche = true,
+}: Props & { keywordText: string; onKeywordText: (s: string) => void; showKeywords?: boolean; showNiche?: boolean }) {
   const { t } = useT()
   const set = <K extends keyof CampaignConfig>(k: K, v: CampaignConfig[K]) => onChange({ ...config, [k]: v })
   const toggleKind = (k: SearchKind) => {
@@ -85,11 +111,20 @@ export function AdvancedCampaignFields({ config, onChange, keywordText, onKeywor
   const kwCount = preview.data?.length ?? 0
 
   return (
-    <div className="grid gap-4">
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-[2fr_1fr_1fr]">
+    <div className="grid gap-3">
+      {showKeywords && (
         <Field label={t('dash.keywords')} hint={t('dash.keywordsHint')}>
-          <Textarea rows={2} value={keywordText} onChange={(e) => onKeywordText(e.target.value)} placeholder="pokemon cards, pokemon tcg opening" aria-label={t('dash.keywords')} />
+          <Textarea
+            rows={2}
+            value={keywordText}
+            onChange={(e) => onKeywordText(e.target.value)}
+            placeholder="pokemon cards, pokemon tcg opening"
+            aria-label={t('dash.keywords')}
+          />
         </Field>
+      )}
+      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-[1fr_1fr_1fr]">
+        {showNiche && <NicheSelect config={config} onChange={onChange} />}
         <Field label={t('campaign.strategy')}>
           <Select value={config.keyword_strategy} onChange={(e) => set('keyword_strategy', e.target.value as KeywordStrategy)}>
             {(['manual', 'niche_dictionary', 'combinations'] as const).map((s) => (
@@ -110,7 +145,7 @@ export function AdvancedCampaignFields({ config, onChange, keywordText, onKeywor
           </Select>
         </Field>
       </div>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-6">
         <Field label={t('filter.minSubs')}>
           <NumberInput label={t('filter.minSubs')} value={config.min_subscribers} onChange={(v) => set('min_subscribers', v)} />
         </Field>

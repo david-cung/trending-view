@@ -6,18 +6,18 @@ type Variant = 'default' | 'primary' | 'danger' | 'warning' | 'success' | 'ghost
 type Size = 'sm' | 'md' | 'icon'
 
 const variants: Record<Variant, string> = {
-  default: 'bg-slate-800 text-slate-100 hover:bg-slate-700 border border-slate-700',
-  primary: 'bg-red-600 text-white hover:bg-red-500 shadow-[0_0_0_1px_rgba(239,68,68,0.4)]',
-  danger: 'bg-rose-700/90 text-white hover:bg-rose-600',
-  warning: 'bg-amber-500 text-slate-950 hover:bg-amber-400',
-  success: 'bg-emerald-600 text-white hover:bg-emerald-500',
-  ghost: 'text-slate-300 hover:bg-slate-800 hover:text-slate-100',
-  outline: 'border border-slate-700 text-slate-200 hover:bg-slate-800',
+  default: 'bg-[#1a2436] text-slate-100 hover:bg-[#223049] border border-[#2a384e]',
+  primary: 'bg-red-600 text-white hover:bg-red-500',
+  danger: 'bg-rose-600 text-white hover:bg-rose-500',
+  warning: 'bg-amber-500 text-slate-950 hover:bg-amber-400 font-semibold',
+  success: 'bg-emerald-600 text-white hover:bg-emerald-500 font-semibold',
+  ghost: 'text-slate-300 hover:bg-[#1a2436] hover:text-slate-100',
+  outline: 'border border-[#2a384e] text-slate-200 hover:bg-[#1a2436]',
 }
 
 const sizes: Record<Size, string> = {
   sm: 'h-7 px-2.5 text-xs gap-1.5',
-  md: 'h-9 px-3.5 text-sm gap-2',
+  md: 'h-8 px-3 text-[13px] gap-1.5',
   icon: 'h-7 w-7 justify-center',
 }
 
@@ -53,7 +53,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
     <input
       ref={ref}
       className={cn(
-        'h-9 w-full rounded-md border border-slate-700/80 bg-slate-900/80 px-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500/70 focus:outline-none focus:ring-1 focus:ring-sky-500/40 disabled:opacity-50',
+        'h-8 w-full rounded-md border border-[#2a384e] bg-[#0d1524] px-2.5 text-[13px] text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none focus:ring-1 focus:ring-sky-500/30 disabled:opacity-50',
         className,
       )}
       {...props}
@@ -67,7 +67,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
       <textarea
         ref={ref}
         className={cn(
-          'w-full rounded-md border border-slate-700/80 bg-slate-900/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500/70 focus:outline-none focus:ring-1 focus:ring-sky-500/40',
+          'w-full rounded-md border border-[#2a384e] bg-[#0d1524] px-2.5 py-1.5 text-[13px] text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none focus:ring-1 focus:ring-sky-500/30',
           className,
         )}
         {...props}
@@ -84,7 +84,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
     <select
       ref={ref}
       className={cn(
-        'h-9 w-full rounded-md border border-slate-700/80 bg-slate-900/80 px-2.5 text-sm text-slate-100 focus:border-sky-500/70 focus:outline-none focus:ring-1 focus:ring-sky-500/40 disabled:opacity-50',
+        'h-8 w-full rounded-md border border-[#2a384e] bg-[#0d1524] px-2 text-[13px] text-slate-100 focus:border-sky-500/60 focus:outline-none focus:ring-1 focus:ring-sky-500/30 disabled:opacity-50',
         className,
       )}
       {...props}
@@ -96,8 +96,8 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
 
 export function Field({ label, hint, children, className }: { label: ReactNode; hint?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <label className={cn('flex min-w-0 flex-col gap-1.5', className)}>
-      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400" title={typeof hint === 'string' ? hint : undefined}>
+    <label className={cn('flex min-w-0 flex-col gap-1', className)}>
+      <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500" title={typeof hint === 'string' ? hint : undefined}>
         {label}
       </span>
       {children}
@@ -107,10 +107,10 @@ export function Field({ label, hint, children, className }: { label: ReactNode; 
 
 export function Card({ className, children, title, actions }: { className?: string; children: ReactNode; title?: ReactNode; actions?: ReactNode }) {
   return (
-    <section className={cn('rounded-xl border border-slate-800 bg-slate-900/60 shadow-sm', className)}>
+    <section className={cn('rounded-lg border border-[#1e2a3d] bg-[#0d1524]/90 shadow-sm', className)}>
       {(title || actions) && (
-        <header className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
-          <h3 className="text-sm font-semibold text-slate-200">{title}</h3>
+        <header className="flex items-center justify-between gap-2 border-b border-[#1e2a3d] px-3 py-2">
+          <h3 className="text-[13px] font-semibold text-slate-200">{title}</h3>
           <div className="flex items-center gap-1.5">{actions}</div>
         </header>
       )}
@@ -136,11 +136,26 @@ export function Badge({ tone = 'slate', className, children, title }: { tone?: k
   )
 }
 
-export function Progress({ value, className, tone = 'red' }: { value: number; className?: string; tone?: 'red' | 'amber' | 'green' | 'blue' }) {
-  const color = { red: 'bg-red-500', amber: 'bg-amber-400', green: 'bg-emerald-500', blue: 'bg-sky-500' }[tone]
-  const v = Math.max(0, Math.min(100, value))
+export function Progress({
+  value,
+  className,
+  tone = 'red',
+}: {
+  value: number
+  className?: string
+  tone?: 'red' | 'amber' | 'green' | 'blue' | 'violet' | 'slate'
+}) {
+  const color = {
+    red: 'bg-red-500',
+    amber: 'bg-amber-400',
+    green: 'bg-emerald-500',
+    blue: 'bg-sky-500',
+    violet: 'bg-violet-500',
+    slate: 'bg-slate-400',
+  }[tone]
+  const v = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0))
   return (
-    <div className={cn('h-1.5 w-full overflow-hidden rounded-full bg-slate-800', className)} role="progressbar" aria-valuenow={Math.round(v)} aria-valuemin={0} aria-valuemax={100}>
+    <div className={cn('h-1 w-full overflow-hidden rounded-full bg-[#1a2436]', className)} role="progressbar" aria-valuenow={Math.round(v)} aria-valuemin={0} aria-valuemax={100}>
       <div className={cn('h-full rounded-full transition-[width] duration-500', color)} style={{ width: `${v}%` }} />
     </div>
   )
@@ -197,19 +212,37 @@ export function Empty({ children }: { children: ReactNode }) {
   return <div className="flex h-full min-h-24 items-center justify-center p-6 text-center text-sm text-slate-500">{children}</div>
 }
 
-export function Stat({ label, value, sub, tone, children }: { label: ReactNode; value: ReactNode; sub?: ReactNode; tone: 'red' | 'blue' | 'green' | 'amber'; children?: ReactNode }) {
-  const color = { red: 'text-red-400', blue: 'text-sky-400', green: 'text-emerald-400', amber: 'text-amber-400' }[tone]
-  const glow = {
-    red: 'from-red-500/10',
-    blue: 'from-sky-500/10',
-    green: 'from-emerald-500/10',
-    amber: 'from-amber-500/10',
+export function Stat({
+  label,
+  value,
+  sub,
+  tone,
+  progress,
+  children,
+}: {
+  label: ReactNode
+  value: ReactNode
+  sub?: ReactNode
+  tone: 'red' | 'blue' | 'green' | 'amber' | 'violet' | 'slate'
+  /** 0–100 bar under the value; omit when unknown. */
+  progress?: number | null
+  children?: ReactNode
+}) {
+  const color = {
+    red: 'text-red-400',
+    blue: 'text-sky-400',
+    green: 'text-emerald-400',
+    amber: 'text-amber-400',
+    violet: 'text-violet-400',
+    slate: 'text-slate-200',
   }[tone]
+  const barTone = tone === 'slate' ? 'slate' : tone
   return (
-    <div className={cn('rounded-xl border border-slate-800 bg-gradient-to-br to-slate-900/60 p-4', glow)}>
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">{label}</div>
-      <div className={cn('mt-1 text-3xl font-bold tabular-nums', color)}>{value}</div>
-      {sub && <div className="mt-0.5 text-xs text-slate-500">{sub}</div>}
+    <div className="rounded-lg border border-[#1e2a3d] bg-[#0d1524] px-2.5 py-2">
+      <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">{label}</div>
+      <div className={cn('mt-0.5 text-[22px] font-bold leading-none tabular-nums tracking-tight', color)}>{value}</div>
+      {sub && <div className="mt-0.5 text-[10px] text-slate-500">{sub}</div>}
+      {progress != null && Number.isFinite(progress) && <Progress className="mt-1.5" value={progress} tone={barTone} />}
       {children}
     </div>
   )

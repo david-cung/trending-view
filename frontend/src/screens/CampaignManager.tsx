@@ -283,7 +283,13 @@ function NewCampaignDialog({ open, onClose }: { open: boolean; onClose: () => vo
           <NicheSelect config={config} onChange={setConfig} />
           <TargetInput config={config} onChange={setConfig} />
         </div>
-        <AdvancedCampaignFields config={config} onChange={setConfig} keywordText={keywordText} onKeywordText={setKeywordText} />
+        <AdvancedCampaignFields
+          config={config}
+          onChange={setConfig}
+          keywordText={keywordText}
+          onKeywordText={setKeywordText}
+          showNiche={false}
+        />
       </div>
     </Dialog>
   )

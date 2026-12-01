@@ -102,7 +102,7 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
-    /// Errors that are worth retrying (with backoff) for the same request.
+    /// Errors that are worth retrying (with backoff) by the job queue.
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
@@ -195,7 +195,9 @@ pub struct ProviderConfig {
     pub http: reqwest::Client,
     pub api_key: Option<String>,
     pub base_url: String,
-    pub retry_attempts: u32,
+    /// Per-request deadline (applied to each request, so settings changes take
+    /// effect without rebuilding the shared HTTP client).
+    pub request_timeout: Duration,
     pub max_response_bytes: u64,
     pub requests_per_second: u32,
     pub quota: Arc<QuotaTracker>,
@@ -206,7 +208,7 @@ impl std::fmt::Debug for ProviderConfig {
         f.debug_struct("ProviderConfig")
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("base_url", &self.base_url)
-            .field("retry_attempts", &self.retry_attempts)
+            .field("request_timeout", &self.request_timeout)
             .finish_non_exhaustive()
     }
 }

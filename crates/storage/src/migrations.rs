@@ -27,6 +27,16 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "niche_counts",
         include_str!("../../../migrations/0005_niche_counts.sql"),
     ),
+    (
+        6,
+        "retention_indexes",
+        include_str!("../../../migrations/0006_retention_indexes.sql"),
+    ),
+    (
+        7,
+        "provider_quota_index",
+        include_str!("../../../migrations/0007_provider_quota_index.sql"),
+    ),
 ];
 
 pub fn latest_version() -> i64 {

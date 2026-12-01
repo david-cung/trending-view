@@ -24,12 +24,12 @@ export function SourceBadge({ source }: { source: string }) {
   )
 }
 
-export function Avatar({ url, title, size = 32 }: { url: string | null; title: string; size?: number }) {
+export function Avatar({ url, title, size = 28 }: { url: string | null; title: string; size?: number }) {
   const [failed, setFailed] = useState(false)
   const initials = title.replace(/^\[[A-Z]+\]\s*/, '').slice(0, 2).toUpperCase()
   if (!url || failed) {
     return (
-      <div className="flex shrink-0 items-center justify-center rounded-full bg-slate-700 text-[10px] font-bold text-slate-200" style={{ width: size, height: size }}>
+      <div className="flex shrink-0 items-center justify-center rounded-full bg-slate-700 text-[9px] font-bold text-slate-200" style={{ width: size, height: size }}>
         {initials}
       </div>
     )
@@ -37,11 +37,11 @@ export function Avatar({ url, title, size = 32 }: { url: string | null; title: s
   return <img src={url} alt="" width={size} height={size} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} className="shrink-0 rounded-full bg-slate-800 object-cover" style={{ width: size, height: size }} />
 }
 
-export function Thumb({ url, w = 64 }: { url: string | null; w?: number }) {
+export function Thumb({ url, w = 52 }: { url: string | null; w?: number }) {
   const [failed, setFailed] = useState(false)
   const h = Math.round((w * 9) / 16)
-  if (!url || failed) return <div className="shrink-0 rounded bg-slate-800" style={{ width: w, height: h }} />
-  return <img src={url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} className="shrink-0 rounded bg-slate-800 object-cover" style={{ width: w, height: h }} />
+  if (!url || failed) return <div className="shrink-0 rounded-[3px] bg-slate-800" style={{ width: w, height: h }} />
+  return <img src={url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} className="shrink-0 rounded-[3px] bg-slate-800 object-cover" style={{ width: w, height: h }} />
 }
 
 function SortHeader({ label, sortKey, sort, ascending, onSort, hint }: { label: string; sortKey: ChannelSort; sort: ChannelSort; ascending: boolean; onSort: (k: ChannelSort) => void; hint?: string }) {
@@ -136,13 +136,13 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
       id: 'channel',
       header: () => t('col.channel'),
       cell: ({ row: { original: c } }) => (
-        <div className="flex min-w-0 items-center gap-2.5">
-          <Avatar url={c.avatar_url} title={c.title} />
+        <div className="flex min-w-0 items-center gap-2">
+          <Avatar url={c.avatar_url} title={c.title} size={28} />
           <div className="min-w-0">
-            <button onClick={() => openChannel(c.id)} className="block max-w-full truncate text-left text-[13px] font-semibold text-slate-100 hover:text-sky-300" title={c.title}>
+            <button onClick={() => openChannel(c.id)} className="block max-w-full truncate text-left text-[12px] font-semibold text-slate-100 hover:text-sky-300" title={c.title}>
               {c.title}
             </button>
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+            <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
               <span className="truncate">{c.handle ?? c.youtube_id}</span>
               <SourceBadge source={c.source} />
               {c.pinned && <Pin className="h-3 w-3 text-amber-400" />}
@@ -150,7 +150,7 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
           </div>
         </div>
       ),
-      meta: { width: 'minmax(220px, 1.4fr)' },
+      meta: { width: 'minmax(200px, 1.35fr)' },
     }),
     col.display({
       id: 'video',
@@ -158,38 +158,40 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
       cell: ({ row: { original: c } }) =>
         c.video ? (
           <div className="flex min-w-0 items-center gap-2">
-            <Thumb url={c.video.thumbnail_url} w={56} />
+            <Thumb url={c.video.thumbnail_url} w={48} />
             <div className="min-w-0">
-              <button onClick={() => api.openExternal(c.video!.url).catch((e) => toast('error', errorMessage(e)))} className="block max-w-full truncate text-left text-xs text-slate-200 hover:text-sky-300" title={c.video.title}>
+              <button onClick={() => api.openExternal(c.video!.url).catch((e) => toast('error', errorMessage(e)))} className="block max-w-full truncate text-left text-[11px] text-slate-200 hover:text-sky-300" title={c.video.title}>
                 {c.video.title}
               </button>
-              <div className="text-[11px] text-slate-500">
-                {compact(c.video.view_count, locale)} · {duration(c.video.duration_seconds)}
+              <div className="text-[10px] text-slate-500">
+                <span className="text-emerald-400/90">{compact(c.video.view_count, locale)}</span>
+                {' · '}
+                {duration(c.video.duration_seconds)}
               </div>
             </div>
           </div>
         ) : (
           <span className="text-xs text-slate-600">{UNKNOWN}</span>
         ),
-      meta: { width: 'minmax(200px, 1.3fr)' },
+      meta: { width: 'minmax(190px, 1.25fr)' },
     }),
     col.display({
       id: 'subs',
       header: () => <SortHeader label={t('col.subs')} sortKey="subscribers" sort={sort} ascending={ascending} onSort={onSort} />,
-      cell: ({ row: { original: c } }) => <span className="tabular-nums text-slate-200" title={c.subscriber_count === null ? 'Hidden or not fetched' : undefined}>{compact(c.subscriber_count, locale)}</span>,
-      meta: { width: '96px', align: 'right' },
+      cell: ({ row: { original: c } }) => <span className="text-[12px] tabular-nums text-slate-200" title={c.subscriber_count === null ? 'Hidden or not fetched' : undefined}>{compact(c.subscriber_count, locale)}</span>,
+      meta: { width: '80px', align: 'right' },
     }),
     col.display({
       id: 'views',
       header: () => <SortHeader label={t('col.views')} sortKey="views" sort={sort} ascending={ascending} onSort={onSort} />,
-      cell: ({ row: { original: c } }) => <span className="tabular-nums text-slate-300">{compact(c.view_count, locale)}</span>,
-      meta: { width: '92px', align: 'right' },
+      cell: ({ row: { original: c } }) => <span className="text-[12px] tabular-nums text-slate-300">{compact(c.view_count, locale)}</span>,
+      meta: { width: '80px', align: 'right' },
     }),
     col.display({
       id: 'videos',
       header: () => t('col.videos'),
-      cell: ({ row: { original: c } }) => <span className="tabular-nums text-slate-400">{compact(c.video_count, locale)}</span>,
-      meta: { width: '64px', align: 'right' },
+      cell: ({ row: { original: c } }) => <span className="text-[12px] tabular-nums text-slate-400">{compact(c.video_count, locale)}</span>,
+      meta: { width: '56px', align: 'right' },
     }),
     col.display({
       id: 'country',
@@ -271,8 +273,8 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
   const virtualizer = useVirtualizer({
     count: tableRows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 52,
-    overscan: 12,
+    estimateSize: () => 44,
+    overscan: 14,
   })
   const items = virtualizer.getVirtualItems()
   const lastIndex = items.at(-1)?.index ?? 0
@@ -286,13 +288,13 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
   const selectedIds = [...selected]
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/40">
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 px-3 py-2">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-[#1e2a3d] bg-[#0d1524]/70">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#1e2a3d] px-2.5 py-1.5">
         {toolbar}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-1.5">
           {selected.size > 0 && (
             <>
-              <span className="text-xs text-slate-400">
+              <span className="text-[11px] text-slate-400">
                 {selected.size} {t('common.selected')}
               </span>
               <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
@@ -304,7 +306,7 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
           <ExportMenu label={t('export.filtered')} scope={() => ({ entity: 'channels', query: { ...fullQuery, cursor: null } })} disabled={rows.length === 0} />
         </div>
       </div>
-      <div className="grid items-center gap-3 border-b border-slate-800 bg-slate-950/40 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500" style={{ gridTemplateColumns: template }}>
+      <div className="grid items-center gap-2 border-b border-[#1e2a3d] bg-[#070b14]/60 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500" style={{ gridTemplateColumns: template }}>
         {table.getHeaderGroups()[0].headers.map((h) => (
           <div key={h.id} className={cn('min-w-0', (h.column.columnDef.meta as { align?: string } | undefined)?.align === 'right' && 'text-right')}>
             {flexRender(h.column.columnDef.header, h.getContext())}
@@ -328,7 +330,11 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
                 <div
                   key={row.id}
                   data-index={vi.index}
-                  className={cn('absolute left-0 grid w-full items-center gap-3 border-b border-slate-800/60 px-3 text-sm hover:bg-slate-800/30', row.original.hidden && 'opacity-50', selected.has(row.original.id) && 'bg-sky-500/5')}
+                  className={cn(
+                    'absolute left-0 grid w-full items-center gap-2 border-b border-[#1e2a3d]/50 px-2.5 text-[12px] hover:bg-[#152033]/70',
+                    row.original.hidden && 'opacity-50',
+                    selected.has(row.original.id) && 'bg-sky-500/5',
+                  )}
                   style={{ gridTemplateColumns: template, height: vi.size, transform: `translateY(${vi.start}px)` }}
                 >
                   {row.getVisibleCells().map((cell) => (
@@ -342,14 +348,14 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
           </div>
         )}
       </div>
-      <div className="flex items-center justify-between border-t border-slate-800 px-3 py-1.5 text-[11px] text-slate-500">
+      <div className="flex items-center justify-between border-t border-[#1e2a3d] px-2.5 py-1 text-[10px] text-slate-500">
         <span>
           {t('common.showing')} {rows.length.toLocaleString(locale)} {t('common.loaded')}
           {pages.hasNextPage && ` · ${t('common.more')}`}
           {truncated && ` · ${t('common.limitReached', { n: maxRows.toLocaleString(locale) })}`}
           {pages.isFetchingNextPage && ` · ${t('common.loading')}`}
         </span>
-        <span>{t('dash.sampleNote')}</span>
+        <span className="truncate pl-2">{t('dash.sampleNote')}</span>
       </div>
     </div>
   )

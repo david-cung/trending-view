@@ -7,12 +7,12 @@ covered by automated tests or exercised in the built app as noted.
 
 | Area | Status | Evidence |
 | --- | --- | --- |
-| Workspace: domain, providers, storage, engine, export, Tauri app | done | `cargo test --workspace` (81 tests), clippy `-D warnings` clean, rustfmt clean |
-| SQLite WAL, single writer with group commit, read pool, 5 migrations | done | `crates/storage/src/db.rs` tests, `tests/storage.rs` |
+| Workspace: domain, providers, storage, engine, export, Tauri app | done | `cargo test --workspace` (91 tests), clippy `-D warnings` clean, rustfmt clean |
+| SQLite WAL, single writer with group commit, read pool, 7 migrations | done | `crates/storage/src/db.rs` tests, `tests/storage.rs` |
 | Keyset pagination on every sortable list, index usage asserted | done | `sorted_pages_use_indexes`, `small_channel_hits_walk_the_ratio_index` |
 | FTS5 search (channels, videos), injection-safe, adaptive plan | done | `search_plans_agree_with_brute_force` |
 | Exact dashboard/niche counters at any scale | done | `overview_counters_match_table_counts`, `synthetic_niche_assignment_is_idempotent` |
-| YouTube Data API v3 provider (search, channels, videos, playlistItems), quota, retries, circuit breaker | done | `crates/providers/tests/youtube_api.rs` (wiremock). **Not run against the live API** here (no key available) |
+| YouTube Data API v3 provider (search, channels, videos, playlistItems), quota, job-level retries, circuit breaker | done | `crates/providers/tests/youtube_api.rs` (wiremock). **Not run against the live API** here (no key available) |
 | Deterministic mock provider, labelled end to end | done | provider + engine tests, UI badges |
 | Campaign state machine, persistent idempotent jobs, checkpoints, crash recovery, quota pause | done | `crates/engine/tests/campaigns.rs` (11 tests incl. `crash_recovery_resumes_interrupted_campaign`, `quota_exhaustion_pauses_without_consuming_attempts`) |
 | Graceful shutdown (pause runners, flush writer, truncate WAL) | done | macOS Quit verified on the packaged app ("database writer stopped" logged, WAL 0 bytes). Window close goes through `ExitRequested`, which was not separately exercised |
@@ -27,7 +27,7 @@ covered by automated tests or exercised in the built app as noted.
 | English / Vietnamese UI | done | typed dictionaries; e2e switches to Vietnamese |
 | Frontend lint, typecheck, unit tests, build | done | `npm --prefix frontend run check` (14 Vitest tests) |
 | E2E tests | done (Chromium) | 8 Playwright tests against a labelled fake IPC layer, including booting under the configured prototype hardening |
-| Release bundle | done (macOS) | `npx tauri build --bundles app` → 19.6 MiB `.app`; launches, migrates an existing v1 database to v5, UI loads and calls IPC (verified from logs), also against the 10M-row database |
+| Release bundle | done (macOS) | `npx tauri build --bundles app` → 19.6 MiB `.app`; launches, migrates an existing database through the current schema, UI loads and calls IPC (verified from logs), also against the 10M-row database |
 | Benchmarks 100k / 1M / 10M | done | `performance.md` |
 
 ## Fixed during verification
@@ -44,6 +44,16 @@ covered by automated tests or exercised in the built app as noted.
   join the writer thread, so reopening the file immediately could hit
   `database is locked`. Fixed and tested.
 - **Scaling regressions** found by the 10M benchmark (see `performance.md`).
+
+## Fixed in architecture review (second pass)
+
+- **Engine drop leaked the writer** via the maintenance task's `Arc<Shared>`.
+- **Cancel invented durable quota** while waiting on the rate limiter / mock RTT.
+- **Circuit breaker ordered after the rate limiter**; now acquired first.
+- **`quota_used_today` lacked a `(provider, created_at)` index** (migration 0007).
+- **`Database` Drop could join the writer on a Tokio worker**; join is off-thread
+  when a runtime is present.
+- Full detail: `docs/architecture.md` → Review findings → Second pass.
 
 ## Not implemented / limitations
 

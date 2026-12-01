@@ -1,7 +1,16 @@
 @import 'tailwindcss';
 
 @theme {
-  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  /* Local/system stack only — CSP blocks remote webfonts in the packaged app. */
+  --font-sans: 'Segoe UI', 'SF Pro Text', ui-sans-serif, system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --color-navy-950: #070b14;
+  --color-navy-900: #0b1220;
+  --color-navy-850: #0f172a;
+  --color-navy-800: #152033;
+  --color-navy-700: #1e2a3d;
+  --color-accent: #ef4444;
+  --color-live: #22c55e;
+  --row-h: 44px;
 }
 
 @layer base {
@@ -12,24 +21,35 @@
   }
 
   body {
-    @apply bg-[#0b1120] text-slate-200 antialiased;
+    background: var(--color-navy-950);
+    color: #e2e8f0;
     font-family: var(--font-sans);
+    font-feature-settings: 'tnum' 1, 'ss01' 1;
     color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
 
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
   }
   ::-webkit-scrollbar-thumb {
-    background: #1e293b;
-    border-radius: 8px;
-    border: 2px solid #0b1120;
+    background: #243044;
+    border-radius: 6px;
+    border: 2px solid var(--color-navy-950);
   }
   ::-webkit-scrollbar-thumb:hover {
     background: #334155;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
   }
 }

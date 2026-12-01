@@ -1,94 +1,124 @@
 # Performance
 
-All numbers below were measured on 2026-11-30/12-01 on one machine; nothing is
-extrapolated. Re-run the commands to get numbers for your hardware.
+All numbers below were measured on one machine; nothing is extrapolated.
+Re-run the commands to get numbers for your hardware.
 
 **Machine:** Apple M1 Pro (10 cores), 16 GiB RAM, internal SSD, macOS 26.7.3.
 Release builds (`cargo build --release`), Rust 1.97, bundled SQLite (rusqlite
 0.43).
 
-## Storage benchmark (`ynh-bench`)
+**Datasets:** synthetic channels labelled `[SYNTHETIC]` (2 videos each, 20-word
+vocabulary, log-uniform views, 7 countries + unknown, niches assigned). Files
+live under `target/bench/{100k,1m,10m}.db` (schema v7 after open/migrate).
 
-Synthetic data (`crates/storage/src/synthetic.rs`, rows labelled
-`[SYNTHETIC]`): channels with 2 videos each, 20-word vocabulary, log-uniform
-view counts, 7 countries + unknown, every channel assigned to one of the 27
-niches. Queries use the application's own read-connection settings (16 MiB page
-cache, read-only, `mmap_size=0`) and page size 100.
+## Storage benchmark (`ynh-bench`)
 
 ```sh
 cargo build --release -p ynh-storage --bin ynh-bench
-/usr/bin/time -l target/release/ynh-bench --db /tmp/b.db --channels 1000000   # generate + measure
-/usr/bin/time -l target/release/ynh-bench --db /tmp/b.db --skip-generate      # measure only
+/usr/bin/time -l target/release/ynh-bench --db target/bench/1m.db --channels 1000000
+/usr/bin/time -l target/release/ynh-bench --db target/bench/1m.db --skip-generate --iterations 50
 ```
 
-### Dataset
+Queries use the application's read-connection settings (16 MiB page cache per
+connection, read-only, `mmap_size=0`, `temp_store=FILE`) and page size 100.
+
+### Dataset / insertion throughput
 
 | Channels | Videos | DB file | Load time | Load rate (rows/s) |
 | --- | --- | --- | --- | --- |
 | 100 000 | 200 000 | 89 MB | 20.6 s | 14 543 |
 | 1 000 000 | 2 000 000 | 898 MB | 8 min 39 s | 5 776 |
-| 10 000 000 | 20 000 000 | 9.27 GB | 4 h 59 min | 1 668 |
+| 10 000 000 | 20 000 000 | 8.89 GB (VACUUM) / 9.27 GB as generated | 4 h 59 min | 1 668 |
 
 Bulk load is one connection inserting through the normal upsert path (FTS
-triggers, every secondary index, counter triggers) in 5 000-row transactions. 100k and 1M were
-loaded with a 16 MiB page cache, 10M with 256 MiB (`--load-cache-mib`). The
-rate falls as random-key indexes (`youtube_id`, FTS) outgrow the cache. This is
-not the app's ingest path: real ingest is bounded by API quota (default 10 000
-units/day ≈ a few thousand records/day).
+triggers, every secondary index, counter triggers) in 5 000-row transactions.
+100k and 1M used a 16 MiB page cache; 10M used 256 MiB (`--load-cache-mib`).
+Rate falls as random-key indexes outgrow the cache. This is **not** the app's
+ingest path: real ingest is API-quota-bound (default 10 000 units/day).
 
-### Query latency (ms, p50 / p95; 50 runs, 5 for analytics, after warm-up)
+### Query latency (ms, p50; 50 runs, 5 for analytics; measured 2026-12-01 after audit)
 
 | Query | 100k | 1M | 10M |
 | --- | --- | --- | --- |
-| Channels, page 1 by subscribers | 0.34 / 0.49 | 0.23 / 0.27 | 0.24 / 0.31 |
-| Channels, page 1 by views | 0.30 / 0.38 | 0.27 / 0.40 | 0.29 / 0.46 |
-| Channels, page 50 (keyset cursor) | 0.47 / 0.68 | 2.14 / 2.39 | 6.56 / 7.24 |
-| Channels, country = VN + 1K–50K subscribers | 0.51 / 0.75 | 0.58 / 0.78 | 0.91 / 1.21 |
-| Channels, full-text "pokemon hist" | 2.00 / 2.28 | 11.06 / 11.48 | 81.80 / 82.93 |
-| Videos, page 1 by views | 0.16 / 0.19 | 0.18 / 0.23 | 0.18 / 0.32 |
-| Videos, full-text "mystery" sorted by views | 2.79 / 2.98 | 25.73 / 26.27 | 281.27 / 284.91 |
-| Small-channel hits (≤ 10K subs, ≥ 1M views) | 0.17 / 0.24 | 0.17 / 0.29 | 0.19 / 0.22 |
-| Dashboard overview counters | 0.02 / 0.02 | 0.02 / 0.07 | 0.02 / 0.08 |
-| Niche distribution | 0.02 / 0.03 | 0.02 / 0.03 | 0.02 / 0.03 |
-| Country distribution (chart sample) | 17.04 / 17.15 | 17.58 / 17.82 | 19.35 / 20.14 |
-| Subscriber bands (chart sample) | 18.70 / 19.04 | 19.37 / 20.32 | 21.15 / 21.64 |
-| Publication frequency (chart sample) | 31.16 / 31.45 | 32.14 / 38.22 | 36.36 / 36.94 |
+| Channels, page 1 by subscribers | 0.23 | 0.25 | 0.25 |
+| Channels, page 1 by views | 0.25 | 0.27 | 0.32 |
+| Channels, page 50 (keyset cursor) | 0.52 | 2.16 | 6.49 |
+| Channels, country = VN + 1K–50K subscribers | 0.59 | 0.56 | 0.97 |
+| Channels, full-text "pokemon hist" | 2.02 | 11.07 | 82.75 |
+| Videos, page 1 by views | 0.16 | 0.17 | 0.19 |
+| Videos, full-text "mystery" sorted by views | 3.00 | 26.52 | 287.39 |
+| Small-channel hits | 0.18 | 0.18 | 0.19 |
+| Dashboard overview counters | 0.02 | 0.02 | 0.02 |
+| Niche distribution | 0.02 | 0.02 | 0.02 |
+| Country distribution (chart sample) | 17.05 | 17.67 | 19.28 |
+| Subscriber bands (chart sample) | 18.75 | 19.40 | 21.21 |
+| Publication frequency (chart sample) | 30.53 | 31.90 | 35.52 |
 
-"mystery" matches ~10 % of all videos (2M rows at 10M) — a worst case for a
-sorted search; rarer terms are faster. Full-text search cost grows with the
-number of matches because the match list is materialized before the
-sort-index walk (see `database-design.md`).
+Same-session baseline (before the list-description change) matched these within
+run-to-run noise (≤ 5 % on hot queries). "mystery" matches ~10 % of videos
+(~2M rows at 10M) — worst case for sorted FTS.
 
-### Query-phase memory (`/usr/bin/time -l`, `--skip-generate`)
+### IPC payload sizes (JSON, page of 100 unless noted)
 
-| Dataset | Peak RSS | Peak footprint |
+Measured by `ynh-bench` (`payload_bytes`) on synthetic data (descriptions are
+`NULL`, so list vs export-with-descriptions payloads match there):
+
+| Page | 100k | 1M | 10M |
+| --- | --- | --- | --- |
+| Channels by subscribers | 81 196 B | 81 565 B | 81 984 B |
+| Videos by views (list, no descriptions) | 69 571 B | 70 081 B | 70 470 B |
+
+With **real descriptions**, list pages used to embed up to 5 000 characters per
+video. Controlled measurement (50 videos × 2 KiB description each):
+
+| Mode | JSON bytes | Delta |
 | --- | --- | --- |
-| 100k | 34.5 MB | 28.3 MB |
-| 1M | 37.2 MB | 31.0 MB |
-| 10M | 57.6 MB | 51.4 MB |
+| `include_descriptions: false` (IPC list default) | 31 775 | — |
+| `include_descriptions: true` (exports when opted in) | 132 625 | **+100 850 B** |
 
-The process holds a writer, 3 pooled readers and a dedicated reader (16 MiB
-cache each) — the same as the app.
+Fix: list queries select `NULL` for description unless
+`VideoQuery.include_descriptions` is set; exports set the flag when the user
+opts in. Null descriptions are also skipped in Serde output.
 
-### Regressions found and fixed by the 10M run
+### Query-phase memory (`/usr/bin/time -l`, `--skip-generate`, 50 iterations)
+
+| Dataset | Peak RSS | Peak footprint | CPU user |
+| --- | --- | --- | --- |
+| 100k | 34.7 MB | 28.5 MB | 0.77 s |
+| 1M | 37.4 MB | 31.2 MB | 2.56 s |
+| 10M | 197–263 MB | 253–275 MB | ≈ 18 s |
+
+The 10M peak is dominated by the common-term FTS plan for "mystery", which
+materializes the match rowid set in an ephemeral structure while walking the
+sort index. Page-only workloads stay near the connection-cache floor
+(~4 × 16 MiB readers/writer). An EXISTS-per-row FTS probe was tried and
+rejected (~100× slower at 100k). A TEMP hit-table was tried and rejected
+(`PRAGMA query_only` / read-only pool forbids TEMP writes).
+
+### WAL growth
+
+During 1 000 channel upserts in 50-row writer batches, peak WAL stayed
+**< 64 MiB** (`wal_stays_bounded_across_batched_writes`). Passive writer
+shutdown TRUNCATEs the WAL to 0 bytes (also verified on the packaged app Quit
+path). Idle query benches leave `*-wal` at 0 bytes.
+
+### Earlier scaling fixes (still in effect)
 
 | Query | Before | After | Fix |
 | --- | --- | --- | --- |
-| Small-channel hits | 460 ms at 100k (full join + sort) | 0.19 ms at 10M | ratio expression index, one row per channel (migration 2) |
-| Dashboard overview | 287 ms at 1M (`COUNT(*)` scans) | 0.02 ms | trigger-maintained counters (migration 3) |
-| Video search "mystery" sorted | 1 944 ms at 1M | 25.7 ms at 1M | adaptive plan: walk the sort index for common terms |
-| Country + subscriber range | 20 723 ms at 10M | 0.91 ms | composite index + plan choice independent of `sqlite_stat1` (migration 4) |
-| Niche distribution | > 1 min per call at 10M | 0.02 ms | per-niche counters (migration 5) |
-| Country / bands / frequency charts | 22–23 s at 10M | 19–36 ms | bounded 50 000-channel chart sample, labelled in UI |
+| Small-channel hits | 460 ms at 100k | 0.19 ms at 10M | ratio expression index (migration 2) |
+| Dashboard overview | 287 ms at 1M | 0.02 ms | trigger counters (migration 3) |
+| Video search "mystery" sorted | 1 944 ms at 1M | ~27 ms at 1M | adaptive sort-index walk for common terms |
+| Country + subscriber range | 20 723 ms at 10M | ~1 ms | composite index + plan choice (migration 4) |
+| Niche distribution | > 1 min at 10M | 0.02 ms | per-niche counters (migration 5) |
+| Chart queries | 22–23 s at 10M | 19–36 ms | 50 000-channel sample |
+| Stale-data count | 38.5 s at 10M | ≤ 10 ms | partial indexes (migration 6) |
+| Video list IPC with descriptions | +~100 KiB / 50 rows (measured) | omitted by default | `include_descriptions` flag |
 
 ## Desktop app memory
 
-Measured with `footprint` (macOS physical footprint, which counts only memory
-the process owns, unlike RSS which double-counts shared pages) on the release
-`.app`, window open on the Dashboard, idle (0 % CPU), about 25 s after launch.
-On macOS, WKWebView runs in three WebKit XPC services that are not child
-processes of the app, so the in-app System Monitor cannot see them; they were
-identified by launch time.
+Measured with `footprint` on the release `.app`, Dashboard idle (~25 s after
+launch). WKWebView XPC services are not app children on macOS.
 
 | Process | Empty database | 10M-channel database |
 | --- | --- | --- |
@@ -98,18 +128,36 @@ identified by launch time.
 | `com.apple.WebKit.Networking` | 5.6 MB | 5.9 MB |
 | **Total** | **≈ 104 MB** | **≈ 136 MB** |
 
-With the 10M database, the UI requested data 0.25 s after the database was
-opened. The difference in WebContent is the 200-row first page of channels plus
-chart data. Memory under an active campaign was not measured with the packaged
-app (UI automation was unavailable in this environment); the engine's own
-bounds are listed in `architecture.md`.
+UI responsiveness: tables are window-virtualized (`@tanstack/react-virtual`,
+overscan 12); infinite query pages of 200 are capped at `frontend_cache_rows`
+(default 2 000). Thumbnails/avatars use `loading="lazy"` and the browser HTTP
+cache — there is no unbounded in-app image cache. Interactive UI timing on the
+packaged app was not re-automated in this audit (macOS Accessibility /
+Screen Recording unavailable to the agent); Playwright covers screen flows in
+Chromium against a fake IPC layer.
 
 App bundle size: 19.6 MiB (`.app`, unsigned, arm64).
 
 ## Frontend bundle
 
-`vite build`: main chunk 525 kB (153 kB gzip), ECharts chunk 552 kB (187 kB
-gzip, loaded with the app), CSS 55 kB.
+`vite build` (2026-12-01): main chunk 525 kB (153 kB gzip), ECharts chunk
+552 kB (187 kB gzip), CSS 42 kB (8 kB gzip).
+
+## Audit notes (2026-12-01)
+
+Investigated and **not** changed (no measured win, or measured regression):
+
+- DuckDB / Polars / Redis — ingest is quota-bound; analytics already sample.
+- EXISTS-correlated FTS for common terms — ~100× slower (100k "mystery").
+- TEMP `ynh_fts_hit` table for common FTS — fails on read-only readers.
+- Redundant `idx_channels_refresh` / `idx_videos_refresh` — unused by current
+  queries but harmless; dropping would need VACUUM to reclaim space.
+
+Shipped from this audit:
+
+- List video queries no longer load descriptions (exports opt in).
+- `ynh-bench` reports `payload_bytes` for channel/video pages.
+- Regression tests for IPC payload size and WAL bound + truncate-on-close.
 
 ## Reproducing app memory measurements
 

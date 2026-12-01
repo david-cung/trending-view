@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Activity,
   Bookmark,
@@ -7,6 +7,7 @@ import {
   Layers,
   LayoutDashboard,
   Rocket,
+  Search,
   Settings,
   Users,
   X,
@@ -22,7 +23,7 @@ import { useUi, type Screen } from '@/store/ui'
 import { cn, compact, integer } from '@/lib/format'
 import { nicheIcon } from './icons'
 import { api } from '@/lib/ipc'
-import { Button, Progress } from './ui'
+import { Button, Input, Progress } from './ui'
 
 const NAV: { id: Screen; icon: LucideIcon; label: MessageKey }[] = [
   { id: 'dashboard', icon: LayoutDashboard, label: 'nav.dashboard' },
@@ -41,13 +42,13 @@ export function TopBar() {
   const screen = useUi((s) => s.screen)
   const setScreen = useUi((s) => s.setScreen)
   return (
-    <header className="flex h-12 shrink-0 items-center gap-4 border-b border-slate-800 bg-slate-950/80 px-4">
-      <div className="flex items-center gap-2">
-        <div className="flex h-7 w-7 items-center justify-center rounded-md bg-red-600">
-          <CirclePlay className="h-4 w-4 text-white" />
+    <header className="flex h-11 shrink-0 items-center gap-3 border-b border-[#1e2a3d] bg-[#070b14] px-3">
+      <div className="flex items-center gap-2 pr-2">
+        <div className="flex h-6 w-6 items-center justify-center rounded bg-red-600">
+          <CirclePlay className="h-3.5 w-3.5 text-white" />
         </div>
-        <span className="text-sm font-bold tracking-tight text-slate-100">
-          YT <span className="text-red-500">{t('app.name')}</span>
+        <span className="text-[13px] font-bold tracking-tight text-slate-100">
+          YT <span className="text-red-500">Intelligence</span>
         </span>
       </div>
       <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto" aria-label="Main">
@@ -57,8 +58,8 @@ export function TopBar() {
             onClick={() => setScreen(n.id)}
             aria-current={screen === n.id ? 'page' : undefined}
             className={cn(
-              'flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors',
-              screen === n.id ? 'bg-slate-800 text-slate-50' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200',
+              'flex h-7 shrink-0 items-center gap-1.5 rounded px-2 text-[12px] font-medium transition-colors',
+              screen === n.id ? 'bg-[#1a2436] text-slate-50' : 'text-slate-400 hover:bg-[#121a2a] hover:text-slate-200',
             )}
           >
             <n.icon className="h-3.5 w-3.5" />
@@ -78,20 +79,24 @@ export function ProviderStatus() {
   const p = info.data?.provider
   if (!p) return null
   const mock = p.kind === 'mock'
-  const tone = mock ? 'text-amber-300 border-amber-500/40 bg-amber-500/10' : p.configured ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' : 'text-rose-300 border-rose-500/40 bg-rose-500/10'
+  const tone = mock
+    ? 'text-amber-300 border-amber-500/35 bg-amber-500/10'
+    : p.configured
+      ? 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10'
+      : 'text-rose-300 border-rose-500/35 bg-rose-500/10'
   const label = mock ? t('provider.mock') : p.configured ? t('provider.live') : t('provider.notConfigured')
   return (
     <button
       onClick={() => setScreen('settings')}
       title={mock ? t('provider.mockHint') : p.capabilities.policy_note}
-      className={cn('flex shrink-0 items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium', tone)}
+      className={cn('flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium', tone)}
       data-testid="provider-status"
     >
-      <span className={cn('h-2 w-2 rounded-full', mock ? 'bg-amber-400' : p.configured ? 'bg-emerald-400' : 'bg-rose-400')} />
+      <span className={cn('h-1.5 w-1.5 rounded-full', mock ? 'bg-amber-400' : p.configured ? 'bg-emerald-400' : 'bg-rose-400')} />
       {label}
       {!mock && (
         <span className="text-slate-400">
-          · {t('provider.quota')} {integer(p.quota.used_units)}/{integer(p.quota.daily_limit)}
+          · {integer(p.quota.used_units)}/{integer(p.quota.daily_limit)}
         </span>
       )}
     </button>
@@ -103,26 +108,37 @@ export function NicheSidebar() {
   const niches = useNiches()
   const niche = useUi((s) => s.niche)
   const setNiche = useUi((s) => s.setNiche)
+  const [filter, setFilter] = useState('')
+  const q = filter.trim().toLowerCase()
   const roots = (niches.data ?? []).filter((n) => !n.parent_slug)
   const children = (slug: string) => (niches.data ?? []).filter((n) => n.parent_slug === slug)
   const total = (niches.data ?? []).reduce((a, n) => a + n.channel_count, 0)
+  const match = (label: string, slug: string) => !q || label.toLowerCase().includes(q) || slug.includes(q)
 
   const item = (slug: string | null, label: string, icon: string | null, color: string | null, count: number, depth = 0) => {
     const Icon = slug ? nicheIcon(icon) : Layers
     const active = niche === slug
+    const accent = color ?? '#38bdf8'
     return (
       <button
         key={slug ?? 'all'}
         onClick={() => setNiche(slug)}
         className={cn(
-          'group flex w-full items-center gap-2 rounded-md py-1.5 pr-2 text-left text-[13px] transition-colors',
-          active ? 'bg-red-600 text-white shadow' : 'text-slate-300 hover:bg-slate-800/70',
+          'group flex w-full items-center gap-2 rounded py-1 pr-1.5 text-left text-[12px] transition-colors',
+          active ? 'bg-sky-500/15 text-sky-100 ring-1 ring-inset ring-sky-500/40' : 'text-slate-300 hover:bg-[#152033]',
         )}
-        style={{ paddingLeft: 8 + depth * 14 }}
+        style={{ paddingLeft: 6 + depth * 12 }}
       >
-        <Icon className="h-3.5 w-3.5 shrink-0" style={{ color: active ? undefined : (color ?? undefined) }} />
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        {count > 0 && <span className={cn('text-[10px] tabular-nums', active ? 'text-red-100' : 'text-slate-500')}>{compact(count)}</span>}
+        <span
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px]"
+          style={{ background: active ? 'rgba(56,189,248,0.25)' : `${accent}22` }}
+        >
+          <Icon className="h-3 w-3" style={{ color: active ? '#7dd3fc' : accent }} />
+        </span>
+        <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
+        {count > 0 && (
+          <span className={cn('tabular-nums text-[10px]', active ? 'text-sky-300/80' : 'text-slate-500')}>{compact(count)}</span>
+        )}
       </button>
     )
   }
@@ -130,13 +146,28 @@ export function NicheSidebar() {
   const render = (slug: string, depth: number): ReactNode[] => {
     const n = (niches.data ?? []).find((x) => x.slug === slug)
     if (!n) return []
-    return [item(n.slug, nicheName(lang, n), n.icon, n.color, n.channel_count, depth), ...children(n.slug).flatMap((c) => render(c.slug, depth + 1))]
+    const label = nicheName(lang, n)
+    const kids = children(n.slug).flatMap((c) => render(c.slug, depth + 1))
+    if (!match(label, n.slug) && kids.length === 0) return []
+    return [item(n.slug, label, n.icon, n.color, n.channel_count, depth), ...kids]
   }
 
   return (
-    <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800 bg-slate-950/40">
-      <div className="px-4 pb-2 pt-4 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-500">{t('sidebar.niches')}</div>
-      <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-4">
+    <aside className="flex w-52 shrink-0 flex-col border-r border-[#1e2a3d] bg-[#0a101c]" data-testid="niche-sidebar">
+      <div className="space-y-2 px-2.5 pb-2 pt-3">
+        <div className="px-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-500">{t('sidebar.niches')}</div>
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-slate-500" />
+          <Input
+            className="h-7 pl-7 text-[12px]"
+            placeholder={t('sidebar.search')}
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            aria-label={t('sidebar.search')}
+          />
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 space-y-px overflow-y-auto px-1.5 pb-3">
         {item(null, t('sidebar.allNiches'), null, null, total)}
         {roots.flatMap((r) => render(r.slug, 0))}
       </div>

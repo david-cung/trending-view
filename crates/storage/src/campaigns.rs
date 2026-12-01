@@ -38,6 +38,13 @@ const SELECT: &str = "SELECT c.id, c.uuid, c.name, c.provider, c.state, c.config
     c.last_error, c.finish_reason, c.created_at, c.updated_at, c.started_at, c.finished_at
     FROM campaigns c LEFT JOIN niches n ON n.id = c.niche_id";
 
+fn conversion_error(
+    col: usize,
+    e: impl std::error::Error + Send + Sync + 'static,
+) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, Box::new(e))
+}
+
 fn map_row(r: &Row<'_>) -> rusqlite::Result<CampaignRow> {
     let state: String = r.get(4)?;
     let config: String = r.get(5)?;
@@ -46,8 +53,15 @@ fn map_row(r: &Row<'_>) -> rusqlite::Result<CampaignRow> {
         uuid: r.get(1)?,
         name: r.get(2)?,
         provider: r.get(3)?,
-        state: CampaignState::parse(&state).unwrap_or(CampaignState::Failed),
-        config: serde_json::from_str(&config).unwrap_or_default(),
+        // A corrupt row is an error, never a silent default: resuming with a
+        // default config would spend quota on searches the user never asked for.
+        state: CampaignState::parse(&state).ok_or_else(|| {
+            conversion_error(
+                4,
+                StorageError::Invalid(format!("unknown campaign state {state}")),
+            )
+        })?,
+        config: serde_json::from_str(&config).map_err(|e| conversion_error(5, e))?,
         niche_slug: r.get(6)?,
         target_channels: r.get(7)?,
         discovered_channels: r.get(8)?,
@@ -109,6 +123,13 @@ pub fn insert(
 pub fn get(conn: &Connection, id: i64) -> Result<CampaignRow> {
     conn.prepare_cached(&format!("{SELECT} WHERE c.id = ?1"))?
         .query_row([id], map_row)
+        .optional()?
+        .ok_or_else(|| StorageError::NotFound(format!("campaign {id}")))
+}
+
+pub fn qualified_channels(conn: &Connection, id: i64) -> Result<i64> {
+    conn.prepare_cached("SELECT qualified_channels FROM campaigns WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))
         .optional()?
         .ok_or_else(|| StorageError::NotFound(format!("campaign {id}")))
 }

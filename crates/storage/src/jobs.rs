@@ -58,6 +58,14 @@ pub fn enqueue(
         == 1)
 }
 
+/// Follows `idx_crawl_jobs_claim (campaign_id, status, priority, next_run_at, id)`
+/// so a claim reads at most `limit` rows per priority instead of sorting every
+/// due job of the campaign.
+pub const CLAIM_SQL: &str = "SELECT id, payload, attempts FROM crawl_jobs
+     WHERE campaign_id = ?1 AND status = 'pending' AND next_run_at <= ?2
+       AND (?3 OR kind <> 'search')
+     ORDER BY priority, next_run_at, id LIMIT ?4";
+
 /// Atomically claims up to `limit` runnable jobs (must run on the writer).
 pub fn claim(
     conn: &Connection,
@@ -69,12 +77,7 @@ pub fn claim(
         return Ok(vec![]);
     }
     let now = now_ts();
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, payload, attempts FROM crawl_jobs
-         WHERE campaign_id = ?1 AND status = 'pending' AND next_run_at <= ?2
-           AND (?3 OR kind <> 'search')
-         ORDER BY priority, id LIMIT ?4",
-    )?;
+    let mut stmt = conn.prepare_cached(CLAIM_SQL)?;
     let rows: Vec<(i64, String, i64)> = stmt
         .query_map(
             params![campaign_id, now, include_search, limit as i64],

@@ -16,8 +16,9 @@ pub mod secrets;
 mod unconfigured;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use serde::Serialize;
 use thiserror::Error;
@@ -96,6 +97,10 @@ pub struct ProviderInfo {
     pub configured: bool,
 }
 
+/// How often retention pruning runs while the app stays open.
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+
+#[derive(Clone)]
 pub(crate) struct RunnerHandle {
     pub pause: CancellationToken,
     pub stop: CancellationToken,
@@ -107,7 +112,9 @@ pub(crate) struct Shared {
     pub events: Arc<dyn EventSink>,
     pub settings: RwLock<Arc<AppSettings>>,
     pub provider: RwLock<(ProviderKind, Arc<dyn YoutubeProvider>)>,
-    pub slots: RwLock<Arc<Semaphore>>,
+    /// Global request slots. Resized in place (never replaced) so permits held
+    /// by in-flight requests still count against the new limit.
+    pub slots: Arc<Semaphore>,
     pub runners: Mutex<HashMap<i64, RunnerHandle>>,
     pub metrics: Arc<RuntimeMetrics>,
     pub quota: Arc<QuotaTracker>,
@@ -127,8 +134,20 @@ impl Shared {
         (p.0, p.1.clone())
     }
 
-    pub fn slots(&self) -> Arc<Semaphore> {
-        self.slots.read().unwrap_or_else(|e| e.into_inner()).clone()
+    /// Changes the number of global request slots from `from` to `to`.
+    /// Shrinking waits (in the background) for in-flight requests to return
+    /// their permits, then retires them.
+    fn resize_slots(&self, from: u32, to: u32) {
+        if to > from {
+            self.slots.add_permits((to - from) as usize);
+        } else if from > to {
+            let slots = self.slots.clone();
+            tokio::spawn(async move {
+                if let Ok(p) = slots.acquire_many_owned(from - to).await {
+                    p.forget();
+                }
+            });
+        }
     }
 }
 
@@ -145,6 +164,11 @@ pub struct EngineDeps {
 pub struct Engine {
     shared: Arc<Shared>,
     secrets: Arc<dyn SecretStore>,
+    /// Cached so status queries never touch the OS keychain, which can block
+    /// (or prompt the user) and must stay off async worker threads.
+    has_api_key: AtomicBool,
+    /// Serializes settings saves: slot resizing is computed from the previous value.
+    settings_lock: tokio::sync::Mutex<()>,
     http: reqwest::Client,
     registry: ProviderRegistry,
     youtube_base_url: String,
@@ -186,9 +210,7 @@ impl Engine {
         let shared = Arc::new(Shared {
             db: deps.db,
             events: deps.events,
-            slots: RwLock::new(Arc::new(Semaphore::new(
-                settings.max_concurrent_requests as usize,
-            ))),
+            slots: Arc::new(Semaphore::new(settings.max_concurrent_requests as usize)),
             provider: RwLock::new((settings.provider, placeholder)),
             settings: RwLock::new(Arc::new(settings)),
             runners: Mutex::new(HashMap::new()),
@@ -199,6 +221,8 @@ impl Engine {
         let engine = Arc::new(Engine {
             shared,
             secrets: deps.secrets,
+            has_api_key: AtomicBool::new(false),
+            settings_lock: tokio::sync::Mutex::new(()),
             http: deps.http,
             registry: deps.registry,
             youtube_base_url: deps
@@ -206,20 +230,10 @@ impl Engine {
                 .unwrap_or_else(|| ynh_providers::youtube::DEFAULT_BASE_URL.to_string()),
             fixed_provider: fixed,
         });
-        engine.rebuild_provider();
+        engine.rebuild_provider().await;
         engine.recover().await?;
-        let s = engine.shared.settings();
-        let (log_days, metric_days) = (s.provider_log_retention_days, s.retention_days.max(30));
-        if let Err(e) = engine
-            .shared
-            .db
-            .write(1, move |c| {
-                maintenance::prune_history(c, log_days, metric_days)
-            })
-            .await
-        {
-            tracing::warn!(error = %e, "history pruning failed");
-        }
+        prune_history(&engine.shared).await;
+        tokio::spawn(maintenance_loop(engine.shared.clone()));
         Ok(engine)
     }
 
@@ -231,21 +245,38 @@ impl Engine {
         self.shared.settings()
     }
 
-    fn rebuild_provider(&self) {
+    /// Runs a credential-store operation on the blocking pool.
+    async fn with_secrets<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&dyn SecretStore) -> std::result::Result<T, String> + Send + 'static,
+    ) -> Result<T> {
+        let secrets = self.secrets.clone();
+        tokio::task::spawn_blocking(move || f(secrets.as_ref()))
+            .await
+            .map_err(|e| EngineError::Secrets(e.to_string()))?
+            .map_err(EngineError::Secrets)
+    }
+
+    async fn rebuild_provider(&self) {
+        let key_name = ProviderKind::YoutubeDataApi.as_str();
+        let api_key = match self.with_secrets(move |s| s.get(key_name)).await {
+            Ok(k) => k,
+            Err(e) => {
+                tracing::warn!(error = %e, "credential store unavailable");
+                None
+            }
+        };
+        self.has_api_key.store(api_key.is_some(), Ordering::Relaxed);
         let settings = self.shared.settings();
         let kind = settings.provider;
         let provider: Arc<dyn YoutubeProvider> = if let Some(p) = &self.fixed_provider {
             p.clone()
         } else {
-            let api_key = match kind {
-                ProviderKind::YoutubeDataApi => self.secrets.get(kind.as_str()).ok().flatten(),
-                ProviderKind::Mock => None,
-            };
             let cfg = ProviderConfig {
                 http: self.http.clone(),
-                api_key,
+                api_key: api_key.filter(|_| kind == ProviderKind::YoutubeDataApi),
                 base_url: self.youtube_base_url.clone(),
-                retry_attempts: settings.retry_attempts,
+                request_timeout: Duration::from_secs(u64::from(settings.request_timeout_secs)),
                 max_response_bytes: settings.max_response_bytes,
                 requests_per_second: settings.requests_per_second,
                 quota: self.shared.quota.clone(),
@@ -310,6 +341,7 @@ impl Engine {
     // ---------------- Settings & provider ----------------
 
     pub async fn save_settings(&self, new: AppSettings) -> Result<Arc<AppSettings>> {
+        let _serialized = self.settings_lock.lock().await;
         let new = new.sanitized();
         let old = self.shared.settings();
         if new.provider != old.provider && self.running_count() > 0 {
@@ -322,24 +354,32 @@ impl Engine {
             .db
             .write(1, move |c| settings_repo::save_app_settings(c, &to_save))
             .await?;
-        if new.max_concurrent_requests != old.max_concurrent_requests {
-            *self.shared.slots.write().unwrap_or_else(|e| e.into_inner()) =
-                Arc::new(Semaphore::new(new.max_concurrent_requests as usize));
-        }
+        self.shared
+            .resize_slots(old.max_concurrent_requests, new.max_concurrent_requests);
         self.shared
             .quota
             .set_limit(u64::from(new.daily_quota_units));
+        if new.provider != old.provider {
+            // Quota is per provider; mock usage must not exhaust the real API's budget.
+            let id = new.provider.as_str();
+            let used = self
+                .shared
+                .db
+                .read(move |c| maintenance::quota_used_today(c, id))
+                .await?;
+            self.shared.quota.reset(used.max(0) as u64);
+        }
         let arc = Arc::new(new);
         *self
             .shared
             .settings
             .write()
             .unwrap_or_else(|e| e.into_inner()) = arc.clone();
-        self.rebuild_provider();
+        self.rebuild_provider().await;
         Ok(arc)
     }
 
-    pub fn set_api_key(&self, key: &str) -> Result<()> {
+    pub async fn set_api_key(&self, key: &str) -> Result<()> {
         let key = key.trim();
         if key.is_empty()
             || key.len() > 256
@@ -347,36 +387,33 @@ impl Engine {
         {
             return Err(EngineError::Invalid("API key format is invalid".into()));
         }
-        self.secrets
-            .set(ProviderKind::YoutubeDataApi.as_str(), key)
-            .map_err(EngineError::Secrets)?;
-        self.rebuild_provider();
+        let key = key.to_string();
+        self.with_secrets(move |s| s.set(ProviderKind::YoutubeDataApi.as_str(), &key))
+            .await?;
+        self.rebuild_provider().await;
         Ok(())
     }
 
-    pub fn delete_api_key(&self) -> Result<()> {
-        self.secrets
-            .delete(ProviderKind::YoutubeDataApi.as_str())
-            .map_err(EngineError::Secrets)?;
-        self.rebuild_provider();
+    pub async fn delete_api_key(&self) -> Result<()> {
+        self.with_secrets(|s| s.delete(ProviderKind::YoutubeDataApi.as_str()))
+            .await?;
+        self.rebuild_provider().await;
         Ok(())
+    }
+
+    pub fn quota_status(&self) -> QuotaStatus {
+        self.shared.quota.status()
     }
 
     pub fn provider_info(&self) -> ProviderInfo {
         let (kind, p) = self.shared.provider();
         let caps = p.capabilities();
-        let has_api_key = self
-            .secrets
-            .get(ProviderKind::YoutubeDataApi.as_str())
-            .ok()
-            .flatten()
-            .is_some();
         ProviderInfo {
             kind,
             configured: caps.id != unconfigured::PROVIDER_ID,
             capabilities: caps,
             quota: p.quota_status(),
-            has_api_key,
+            has_api_key: self.has_api_key.load(Ordering::Relaxed),
         }
     }
 
@@ -585,16 +622,13 @@ impl Engine {
         progress::load(&self.shared, id, None).await
     }
 
-    fn runner(&self, id: i64) -> Option<RunnerHandleRef> {
+    fn runner(&self, id: i64) -> Option<RunnerHandle> {
         self.shared
             .runners
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&id)
-            .map(|h| RunnerHandleRef {
-                pause: h.pause.clone(),
-                stop: h.stop.clone(),
-            })
+            .cloned()
     }
 
     pub fn running_count(&self) -> usize {
@@ -646,7 +680,48 @@ impl Engine {
     }
 }
 
-struct RunnerHandleRef {
-    pause: CancellationToken,
-    stop: CancellationToken,
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // The maintenance task and any runners hold `Arc<Shared>`. Without this
+        // cancel they keep the database (and its writer thread) alive after the
+        // last `Engine` handle is dropped — a process-wide leak across tests
+        // and after a forgotten shutdown.
+        self.shared.closing.cancel();
+    }
+}
+
+async fn prune_history(shared: &Shared) {
+    let s = shared.settings();
+    let (log_days, metric_days) = (s.provider_log_retention_days, s.retention_days.max(30));
+    match shared
+        .db
+        .write(1, move |c| {
+            maintenance::prune_history(c, log_days, metric_days)
+        })
+        .await
+    {
+        Ok(r) => tracing::debug!(
+            provider_logs = r.provider_logs_deleted,
+            channel_metrics = r.channel_metrics_deleted,
+            video_metrics = r.video_metrics_deleted,
+            "history pruned"
+        ),
+        Err(e) => tracing::warn!(error = %e, "history pruning failed"),
+    }
+}
+
+/// Keeps provider logs and metric history inside their retention windows for
+/// sessions that stay open for days (pruning at startup alone let them grow).
+async fn maintenance_loop(shared: Arc<Shared>) {
+    let mut tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + MAINTENANCE_INTERVAL,
+        MAINTENANCE_INTERVAL,
+    );
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = shared.closing.cancelled() => return,
+            _ = tick.tick() => prune_history(&shared).await,
+        }
+    }
 }

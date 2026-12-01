@@ -85,6 +85,27 @@ fn time<F: FnMut()>(iterations: usize, mut f: F) -> serde_json::Value {
     percentiles(samples)
 }
 
+/// Times `f` and records the JSON byte size of one result (IPC-shaped payload).
+fn time_with_payload<T, F>(iterations: usize, mut f: F) -> serde_json::Value
+where
+    T: serde::Serialize,
+    F: FnMut() -> T,
+{
+    let sample = f();
+    let payload_bytes = serde_json::to_vec(&sample).map(|b| b.len()).unwrap_or(0);
+    let mut samples = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let t = Instant::now();
+        let _ = f();
+        samples.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let mut out = percentiles(samples);
+    if let serde_json::Value::Object(map) = &mut out {
+        map.insert("payload_bytes".into(), serde_json::json!(payload_bytes));
+    }
+    out
+}
+
 fn main() {
     let args = parse_args();
     // Opening through Database runs migrations exactly like the app does.
@@ -169,14 +190,14 @@ fn main() {
     };
     report.insert(
         "channels_by_subscribers_page1".into(),
-        time(n, || {
-            query_channels(&reader, &first_page(ChannelSort::Subscribers)).unwrap();
+        time_with_payload(n, || {
+            query_channels(&reader, &first_page(ChannelSort::Subscribers)).unwrap()
         }),
     );
     report.insert(
         "channels_by_views_page1".into(),
-        time(n, || {
-            query_channels(&reader, &first_page(ChannelSort::Views)).unwrap();
+        time_with_payload(n, || {
+            query_channels(&reader, &first_page(ChannelSort::Views)).unwrap()
         }),
     );
     // Deep keyset pagination: cost of fetching page 50 given the cursor of page 49.
@@ -239,7 +260,7 @@ fn main() {
     );
     report.insert(
         "videos_by_views_page1".into(),
-        time(n, || {
+        time_with_payload(n, || {
             query_videos(
                 &reader,
                 &VideoQuery {
@@ -248,12 +269,27 @@ fn main() {
                     ..Default::default()
                 },
             )
-            .unwrap();
+            .unwrap()
+        }),
+    );
+    report.insert(
+        "videos_by_views_page1_with_descriptions".into(),
+        time_with_payload(n.min(10), || {
+            query_videos(
+                &reader,
+                &VideoQuery {
+                    sort: VideoSort::Views,
+                    limit: 100,
+                    include_descriptions: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
         }),
     );
     report.insert(
         "videos_fts_search_sorted".into(),
-        time(n, || {
+        time_with_payload(n, || {
             query_videos(
                 &reader,
                 &VideoQuery {
@@ -263,7 +299,7 @@ fn main() {
                     ..Default::default()
                 },
             )
-            .unwrap();
+            .unwrap()
         }),
     );
     report.insert(

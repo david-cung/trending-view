@@ -166,9 +166,10 @@ fn capped_count(conn: &Connection, from_where: &str, args: &[Value], cap: i64) -
         .query_row(params_from_iter(params), |r| r.get(0))?)
 }
 
-/// Full-text filter for a sorted page. Rare terms drive the query from the
-/// FTS rowid list; common terms are written `+id IN (…)` so SQLite walks the
-/// sort index and probes the materialized match list instead.
+/// Full-text filter for a sorted page. Rare terms drive from the FTS rowid
+/// list; common terms are written `+id IN (…)` so SQLite walks the sort index
+/// and probes the match set. (An EXISTS-per-row probe was measured ~100×
+/// slower; a TEMP hit-table cannot run on read-only pooled readers.)
 fn fts_filter(
     conn: &Connection,
     fts_table: &str,
@@ -190,9 +191,9 @@ fn fts_filter(
     ))
 }
 
-/// Country filter for a sorted channel page; same plan choice as
-/// [`fts_filter`] using `idx_channels_country_subs`. `unknown` matches
-/// channels without a declared country.
+/// Country filter for a sorted channel page; same rarity crossover as FTS,
+/// using `idx_channels_country_subs`. `unknown` matches channels without a
+/// declared country.
 fn country_filter(
     conn: &Connection,
     country: &str,
@@ -459,6 +460,9 @@ pub struct VideoQuery {
     pub ascending: bool,
     pub cursor: Option<Cursor>,
     pub limit: u32,
+    /// When false (the IPC list default), `description` is not read from SQLite
+    /// so page payloads stay small. Exports set this when the user opts in.
+    pub include_descriptions: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -477,6 +481,8 @@ pub struct VideoRow {
     pub id: i64,
     pub youtube_id: String,
     pub title: String,
+    /// Omitted from JSON when null so list pages stay compact.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub thumbnail_url: Option<String>,
     pub url: String,
@@ -509,8 +515,13 @@ pub fn query_videos(conn: &Connection, q: &VideoQuery) -> Result<Page<VideoRow>>
         VideoSort::Published => "COALESCE(v.published_at, -1)",
         VideoSort::Discovered => "v.first_discovered_at",
     };
+    let description_expr = if q.include_descriptions {
+        "v.description"
+    } else {
+        "NULL"
+    };
     let mut sql = format!(
-        "SELECT v.id, v.youtube_id, v.title, v.description, v.thumbnail_url, v.view_count, v.like_count,
+        "SELECT v.id, v.youtube_id, v.title, {description_expr}, v.thumbnail_url, v.view_count, v.like_count,
             v.comment_count, v.duration_seconds, v.published_at, v.first_discovered_at,
             v.last_refreshed_at, v.content_type, v.source, v.flags, v.pinned, v.hidden,
             EXISTS(SELECT 1 FROM watchlists w WHERE w.kind = 'video' AND w.entity_id = v.id),

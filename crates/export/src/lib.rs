@@ -444,6 +444,7 @@ pub fn export(
                 let mut q = q.clone();
                 q.limit = PAGE;
                 q.cursor = None;
+                q.include_descriptions = opts.include_descriptions;
                 loop {
                     if cancel.load(Ordering::Relaxed) {
                         return Err(ExportError::Cancelled);

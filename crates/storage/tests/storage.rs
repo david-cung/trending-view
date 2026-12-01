@@ -307,6 +307,80 @@ async fn sorted_pages_use_indexes() {
     assert!(!joined.contains("USE TEMP B-TREE FOR ORDER BY"), "{joined}");
 }
 
+#[tokio::test]
+async fn maintenance_queries_use_indexes() {
+    use ynh_storage::maintenance::{STALE_CHANNELS_WHERE, STALE_VIDEOS_WHERE};
+    let (_d, db) = open();
+    let (claim, stale_c, stale_v, errors, quota) = db
+        .read(|c| {
+            let explain = |sql: &str, args: &[Value]| ynh_storage::query::explain(c, sql, args);
+            Ok((
+                explain(
+                    ynh_storage::jobs::CLAIM_SQL,
+                    &[
+                        Value::Integer(1),
+                        Value::Integer(0),
+                        Value::Integer(1),
+                        Value::Integer(4),
+                    ],
+                )?,
+                explain(
+                    &format!("SELECT COUNT(*) FROM channels WHERE {STALE_CHANNELS_WHERE}"),
+                    &[Value::Integer(0)],
+                )?,
+                explain(
+                    &format!("SELECT COUNT(*) FROM videos WHERE {STALE_VIDEOS_WHERE}"),
+                    &[Value::Integer(0)],
+                )?,
+                explain(
+                    "SELECT id FROM provider_logs WHERE status = 'error' ORDER BY id DESC LIMIT 50",
+                    &[],
+                )?,
+                explain(
+                    "SELECT COALESCE(SUM(quota_cost), 0) FROM provider_logs WHERE provider = ?1 AND created_at >= ?2",
+                    &[Value::Text("mock".into()), Value::Integer(0)],
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    let claim = format!("{claim:?}");
+    assert!(claim.contains("idx_crawl_jobs_claim"), "{claim}");
+    assert!(
+        !claim.contains("TEMP B-TREE"),
+        "claims must not sort: {claim}"
+    );
+    let stale_c = format!("{stale_c:?}");
+    assert!(
+        stale_c.contains("idx_channels_source_freshness"),
+        "{stale_c}"
+    );
+    let stale_v = format!("{stale_v:?}");
+    assert!(stale_v.contains("idx_videos_source_freshness"), "{stale_v}");
+    let errors = format!("{errors:?}");
+    assert!(errors.contains("idx_provider_logs_errors"), "{errors}");
+    let quota = format!("{quota:?}");
+    assert!(quota.contains("idx_provider_logs_provider_day"), "{quota}");
+}
+
+#[tokio::test]
+async fn corrupt_campaign_rows_are_errors_not_defaults() {
+    let (_d, db) = open();
+    let id = db
+        .write(1, |c| {
+            c.execute(
+                "INSERT INTO campaigns (uuid, name, provider, state, config_json, target_channels, created_at, updated_at)
+                 VALUES ('u1', 'n', 'mock', 'PAUSED', '{not json', 10, 0, 0)",
+                [],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+        .await
+        .unwrap();
+    let got = db.read(move |c| ynh_storage::campaigns::get(c, id)).await;
+    assert!(got.is_err(), "a corrupt config must not load as defaults");
+}
+
 #[test]
 fn search_plans_agree_with_brute_force() {
     let dir = tempfile::tempdir().unwrap();
@@ -578,7 +652,7 @@ fn refuses_newer_schema() {
         Err(other) => panic!("unexpected error {other}"),
         Ok(_) => panic!("expected SchemaTooNew"),
     }
-    assert_eq!(migrations::latest_version(), 5);
+    assert_eq!(migrations::latest_version(), 7);
 }
 
 #[tokio::test]
@@ -627,4 +701,107 @@ async fn niche_import_export_roundtrip() {
     db.write(1, |c| ynh_storage::niches::delete_custom(c, "my-niche"))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn list_queries_omit_descriptions_from_ipc_payload() {
+    let (_d, db) = open();
+    let blob = "x".repeat(2_000);
+    db.write(1, {
+        let blob = blob.clone();
+        move |c| {
+            for i in 0..50i64 {
+                let cid = format!("UCd{i:021}");
+                upsert_channel(c, &full_channel(&cid, Some(1_000)), 1)?;
+                let mut v = video(&format!("{i:011}"), &cid, Some(1_000_000 - i), true);
+                v.description = Some(blob.clone());
+                upsert_video(c, &v, 1)?;
+            }
+            Ok(())
+        }
+    })
+    .await
+    .unwrap();
+
+    let lean = db
+        .read(|c| {
+            query_videos(
+                c,
+                &VideoQuery {
+                    sort: VideoSort::Views,
+                    limit: 50,
+                    include_descriptions: false,
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let fat = db
+        .read(|c| {
+            query_videos(
+                c,
+                &VideoQuery {
+                    sort: VideoSort::Views,
+                    limit: 50,
+                    include_descriptions: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .unwrap();
+    assert!(lean.rows.iter().all(|r| r.description.is_none()));
+    assert!(fat
+        .rows
+        .iter()
+        .all(|r| r.description.as_ref().is_some_and(|d| d.len() == 2_000)));
+    let lean_bytes = serde_json::to_vec(&lean).unwrap().len();
+    let fat_bytes = serde_json::to_vec(&fat).unwrap().len();
+    eprintln!(
+        "IPC video page (50 rows × 2 KiB descriptions): lean={lean_bytes} bytes, with_descriptions={fat_bytes} bytes, saved={}",
+        fat_bytes - lean_bytes
+    );
+    assert!(
+        fat_bytes > lean_bytes + 50 * 1_500,
+        "with descriptions ({fat_bytes}) should dwarf list payload ({lean_bytes})"
+    );
+}
+
+#[tokio::test]
+async fn wal_stays_bounded_across_batched_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wal.db");
+    let db = Database::open(&path, DbOptions::default()).unwrap();
+    let mut peak_wal = 0u64;
+    for batch in 0..20i64 {
+        db.write(50, move |c| {
+            for i in 0..50i64 {
+                let n = batch * 50 + i;
+                upsert_channel(c, &full_channel(&format!("UCw{n:021}"), Some(n)), n)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let stats = db
+            .read({
+                let path = path.clone();
+                move |c| ynh_storage::maintenance::file_stats(c, &path)
+            })
+            .await
+            .unwrap();
+        peak_wal = peak_wal.max(stats.wal_bytes);
+    }
+    assert!(
+        peak_wal < 64 * 1024 * 1024,
+        "peak WAL {peak_wal} bytes exceeded 64 MiB during batched writes"
+    );
+    // App shutdown uses TRUNCATE; `checkpoint()` is PASSIVE (readers may hold
+    // snapshots). Closing the last handle truncates.
+    db.close().await;
+    let wal = std::fs::metadata(format!("{}-wal", path.display()))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    assert_eq!(wal, 0, "writer shutdown truncates the WAL");
 }

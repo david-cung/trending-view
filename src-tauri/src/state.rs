@@ -13,9 +13,17 @@ pub struct AppState {
     pub db_path: PathBuf,
     pub config_path: PathBuf,
     pub default_db_path: PathBuf,
-    pub exports: Mutex<HashMap<i64, Arc<AtomicBool>>>,
+    pub exports: Mutex<Exports>,
     pub monitor: Mutex<Monitor>,
     pub started_at: std::time::Instant,
+}
+
+/// Export slots. `reserved` counts exports between the capacity check and
+/// their start (the save dialog is open), so the limit holds across awaits.
+#[derive(Default)]
+pub struct Exports {
+    pub reserved: usize,
+    pub running: HashMap<i64, Arc<AtomicBool>>,
 }
 
 /// Bootstrap configuration that must be known before the database is opened.

@@ -242,9 +242,6 @@ impl MockProvider {
 
     async fn enter(&self, cost: u32) -> Result<(), ProviderError> {
         let n = self.calls.fetch_add(1, Ordering::Relaxed);
-        if !self.opts.latency.is_zero() {
-            tokio::time::sleep(self.opts.latency).await;
-        }
         if n < self.opts.fail_first_calls {
             return Err(ProviderError::Transient("injected mock failure".into()));
         }
@@ -256,7 +253,14 @@ impl MockProvider {
             self.quota.mark_exhausted();
             return Err(ProviderError::QuotaExhausted);
         }
-        self.quota.reserve(cost)
+        // Reserve before the simulated network wait so a cancel during latency
+        // keeps the session tracker in sync with an admitted request, matching
+        // the real provider (reserve, then HTTP).
+        self.quota.reserve(cost)?;
+        if !self.opts.latency.is_zero() {
+            tokio::time::sleep(self.opts.latency).await;
+        }
+        Ok(())
     }
 
     fn page_index(token: Option<&str>) -> Result<u32, ProviderError> {
