@@ -217,7 +217,10 @@ pub struct PurgeDemoReport {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn purge_demo_data(state: State<'_, AppState>) -> CmdResult<PurgeDemoReport> {
+pub async fn purge_demo_data(
+    state: State<'_, AppState>,
+    include_synthetic: bool,
+) -> CmdResult<PurgeDemoReport> {
     if state.engine.running_count() > 0 {
         return Err(CmdError {
             kind: "conflict",
@@ -227,7 +230,9 @@ pub async fn purge_demo_data(state: State<'_, AppState>) -> CmdResult<PurgeDemoR
     let (channels_deleted, videos_deleted) = state
         .engine
         .db()
-        .write(1000, maintenance::purge_demo_data)
+        .write(1000, move |c| {
+            maintenance::purge_demo_data(c, include_synthetic)
+        })
         .await?;
     Ok(PurgeDemoReport {
         channels_deleted,

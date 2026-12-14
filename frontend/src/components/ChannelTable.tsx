@@ -13,6 +13,7 @@ import { Badge, Button, Empty } from './ui'
 import { ExportMenu } from './ExportMenu'
 
 const col = createColumnHelper<ChannelRow>()
+const HEADER_HEIGHT = 32
 
 export function SourceBadge({ source }: { source: string }) {
   const { t } = useT()
@@ -267,6 +268,7 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
     .getVisibleLeafColumns()
     .map((c) => (c.columnDef.meta as { width?: string } | undefined)?.width ?? '1fr')
     .join(' ')
+  const minWidth = showCampaignStatus ? 1144 : 1040
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const tableRows = table.getRowModel().rows
@@ -274,6 +276,7 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
     count: tableRows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 44,
+    scrollMargin: HEADER_HEIGHT,
     overscan: 14,
   })
   const items = virtualizer.getVirtualItems()
@@ -288,8 +291,8 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
   const selectedIds = [...selected]
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-[#1e2a3d] bg-[#0d1524]/70">
-      <div className="flex flex-wrap items-center gap-2 border-b border-[#1e2a3d] px-2.5 py-1.5">
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-xl border border-navy-700 bg-navy-850">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-navy-700 px-3 py-2">
         {toolbar}
         <div className="ml-auto flex items-center gap-1.5">
           {selected.size > 0 && (
@@ -306,14 +309,17 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
           <ExportMenu label={t('export.filtered')} scope={() => ({ entity: 'channels', query: { ...fullQuery, cursor: null } })} disabled={rows.length === 0} />
         </div>
       </div>
-      <div className="grid items-center gap-2 border-b border-[#1e2a3d] bg-[#070b14]/60 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500" style={{ gridTemplateColumns: template }}>
-        {table.getHeaderGroups()[0].headers.map((h) => (
-          <div key={h.id} className={cn('min-w-0', (h.column.columnDef.meta as { align?: string } | undefined)?.align === 'right' && 'text-right')}>
-            {flexRender(h.column.columnDef.header, h.getContext())}
-          </div>
-        ))}
-      </div>
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto" data-testid="channel-table">
+        <div
+          className="sticky top-0 z-10 grid items-center gap-2 border-b border-navy-700 bg-navy-900 px-3 text-[11px] font-medium text-slate-400"
+          style={{ gridTemplateColumns: template, height: HEADER_HEIGHT, minWidth }}
+        >
+          {table.getHeaderGroups()[0].headers.map((h) => (
+            <div key={h.id} className={cn('min-w-0', (h.column.columnDef.meta as { align?: string } | undefined)?.align === 'right' && 'text-right')}>
+              {flexRender(h.column.columnDef.header, h.getContext())}
+            </div>
+          ))}
+        </div>
         {pages.isLoading ? (
           <Empty>{t('common.loading')}</Empty>
         ) : pages.isError ? (
@@ -323,7 +329,7 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
         ) : rows.length === 0 ? (
           <Empty>{emptyText ?? t('common.noData')}</Empty>
         ) : (
-          <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+          <div className="relative" style={{ height: virtualizer.getTotalSize(), minWidth }}>
             {items.map((vi) => {
               const row = tableRows[vi.index]
               return (
@@ -331,11 +337,11 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
                   key={row.id}
                   data-index={vi.index}
                   className={cn(
-                    'absolute left-0 grid w-full items-center gap-2 border-b border-[#1e2a3d]/50 px-2.5 text-[12px] hover:bg-[#152033]/70',
+                    'absolute left-0 grid w-full items-center gap-2 border-b border-navy-700/70 px-3 text-xs hover:bg-navy-800',
                     row.original.hidden && 'opacity-50',
                     selected.has(row.original.id) && 'bg-sky-500/5',
                   )}
-                  style={{ gridTemplateColumns: template, height: vi.size, transform: `translateY(${vi.start}px)` }}
+                  style={{ gridTemplateColumns: template, height: vi.size, transform: `translateY(${vi.start - HEADER_HEIGHT}px)` }}
                 >
                   {row.getVisibleCells().map((cell) => (
                     <div key={cell.id} className={cn('min-w-0', (cell.column.columnDef.meta as { align?: string } | undefined)?.align === 'right' && 'text-right')}>
@@ -348,7 +354,7 @@ export function ChannelTable({ query, showCampaignStatus, toolbar, emptyText }: 
           </div>
         )}
       </div>
-      <div className="flex items-center justify-between border-t border-[#1e2a3d] px-2.5 py-1 text-[10px] text-slate-500">
+      <div className="flex shrink-0 items-center justify-between border-t border-navy-700 px-3 py-1.5 text-[11px] text-slate-400">
         <span>
           {t('common.showing')} {rows.length.toLocaleString(locale)} {t('common.loaded')}
           {pages.hasNextPage && ` · ${t('common.more')}`}

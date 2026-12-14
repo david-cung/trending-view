@@ -82,6 +82,7 @@ export interface QuotaStatus {
   daily_limit: number
   remaining_units: number
   exhausted: boolean
+  search?: { used_calls: number; daily_limit: number; exhausted: boolean } | null
 }
 
 export interface CampaignProgress {
@@ -166,6 +167,7 @@ export interface AppSettings {
   max_response_bytes: number
   requests_per_second: number
   daily_quota_units: number
+  daily_search_calls: number
   sqlite_cache_mib: number
   read_connections: number
   frontend_cache_rows: number

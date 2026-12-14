@@ -5,8 +5,8 @@ import type { Page } from '@playwright/test'
  * browser. Every record it returns is labelled `[MOCK]` with `source: "mock"`;
  * it is a test double for the Rust backend, not application data.
  */
-export async function installTauriFake(page: Page) {
-  await page.addInitScript(() => {
+export async function installTauriFake(page: Page, configured = true) {
+  await page.addInitScript((configured) => {
     type Handler = (payload: unknown) => void
     const callbacks = new Map<number, Handler>()
     const listeners = new Map<string, number[]>()
@@ -15,7 +15,7 @@ export async function installTauriFake(page: Page) {
     const now = Math.floor(Date.now() / 1000)
 
     const settings = {
-      provider: 'mock',
+      provider: configured ? 'mock' : 'yt_dlp',
       extractor_binary_path: '',
       max_concurrent_requests: 4,
       max_pending_jobs: 1000,
@@ -26,6 +26,7 @@ export async function installTauriFake(page: Page) {
       max_response_bytes: 8388608,
       requests_per_second: 5,
       daily_quota_units: 10000,
+      daily_search_calls: 100,
       sqlite_cache_mib: 16,
       read_connections: 3,
       frontend_cache_rows: 2000,
@@ -40,8 +41,8 @@ export async function installTauriFake(page: Page) {
     }
     const quota = { day: '2026-11-30', used_units: 0, daily_limit: 10000, remaining_units: 10000, exhausted: false }
     const provider = {
-      kind: 'mock',
-      configured: true,
+      kind: settings.provider,
+      configured,
       has_api_key: false,
       quota,
       capabilities: {
@@ -50,8 +51,8 @@ export async function installTauriFake(page: Page) {
         real_data: false,
         max_batch_size: 50,
         max_page_size: 50,
-        supports_region_filter: true,
-        supports_language_filter: true,
+        supports_region_filter: configured,
+        supports_language_filter: configured,
         supports_channel_search: true,
         supports_statistics: true,
         allows_metric_history: true,
@@ -176,6 +177,7 @@ export async function installTauriFake(page: Page) {
       start_export: () => ({ export_id: 1, path: '/tmp/channels.csv' }),
       export_history: () => [],
       save_settings: (a) => Object.assign(settings, a.settings),
+      purge_demo_data: () => ({ channels_deleted: 0, videos_deleted: 0 }),
       stale_data_counts: () => ({ retention_days: 30, channels: 0, videos: 0 }),
       niche_distribution: () => [],
       country_distribution: () => ({ items: [{ key: 'VN', count: 3 }], sample_size: 50000, population: 120000 }),
@@ -214,7 +216,7 @@ export async function installTauriFake(page: Page) {
     w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined }
     w.__fakeCalls = calls
     w.__fakeEmit = emit
-  })
+  }, configured)
 }
 
 export async function fakeCalls(page: Page): Promise<{ cmd: string; args: Record<string, unknown> }[]> {

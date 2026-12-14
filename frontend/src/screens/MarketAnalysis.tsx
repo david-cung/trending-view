@@ -103,6 +103,7 @@ export function MarketAnalysis() {
           </span>
         )}
       </div>
+      <p className="text-xs text-slate-400">{t('market.sourceNote')}</p>
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Card title={t('market.byNiche')} className="xl:col-span-1">
           <div className="p-2">{chartOr({ isLoading: dist.isLoading, items: dist.data?.filter((n) => n.channels > 0) }, <Chart option={nicheOption} height={320} />)}</div>

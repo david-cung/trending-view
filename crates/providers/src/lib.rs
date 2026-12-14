@@ -23,7 +23,7 @@ use serde::Serialize;
 use thiserror::Error;
 use ynh_domain::{Channel, Playlist, Video};
 
-pub use quota::{QuotaStatus, QuotaTracker};
+pub use quota::{QuotaStatus, QuotaTracker, SearchQuota};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SearchRequest {
@@ -215,6 +215,7 @@ pub struct ProviderConfig {
     pub max_response_bytes: u64,
     pub requests_per_second: u32,
     pub quota: Arc<QuotaTracker>,
+    pub search_quota: Arc<QuotaTracker>,
     /// Optional absolute path to yt-dlp (empty / None = auto-detect).
     pub extractor_binary: Option<PathBuf>,
     /// Max concurrent yt-dlp child processes.

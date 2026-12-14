@@ -42,7 +42,7 @@ export const api = {
     call<T.ProviderLogRow[]>('provider_logs', { errors_only, limit }),
   staleCounts: () => call<T.StaleCounts>('stale_data_counts'),
   purgeStale: () => call<T.RetentionReport>('purge_stale_data'),
-  purgeDemo: () => call<{ channels_deleted: number; videos_deleted: number }>('purge_demo_data'),
+  purgeDemo: (include_synthetic: boolean) => call<{ channels_deleted: number; videos_deleted: number }>('purge_demo_data', { include_synthetic }),
   checkpoint: () => call<void>('checkpoint_database'),
   chooseDatabaseLocation: () => call<string | null>('choose_database_location'),
   resetDatabaseLocation: () => call<string>('reset_database_location'),

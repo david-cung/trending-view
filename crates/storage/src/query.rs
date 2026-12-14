@@ -451,6 +451,8 @@ pub struct VideoQuery {
     pub min_duration: Option<i64>,
     pub max_duration: Option<i64>,
     pub source: Option<String>,
+    #[serde(skip)]
+    pub match_channel_source: bool,
     pub details_only: bool,
     pub pinned_only: bool,
     pub watchlist_only: bool,
@@ -526,7 +528,7 @@ pub fn query_videos(conn: &Connection, q: &VideoQuery) -> Result<Page<VideoRow>>
             v.last_refreshed_at, v.content_type, v.source, v.flags, v.pinned, v.hidden,
             EXISTS(SELECT 1 FROM watchlists w WHERE w.kind = 'video' AND w.entity_id = v.id),
             c.id, c.youtube_id, c.title, c.handle, c.avatar_url, c.subscriber_count, c.declared_country,
-            {sort_expr}
+            {sort_expr}, c.source
          FROM "
     );
     let mut args: Vec<Value> = Vec::new();
@@ -540,6 +542,9 @@ pub fn query_videos(conn: &Connection, q: &VideoQuery) -> Result<Page<VideoRow>>
     }
     if !q.include_hidden {
         sql.push_str(" AND v.hidden = 0 AND c.hidden = 0");
+    }
+    if q.match_channel_source {
+        sql.push_str(" AND c.source = v.source");
     }
     if let Some(m) = q.search.as_deref().and_then(fts_query) {
         sql.push_str(&fts_filter(
@@ -633,6 +638,10 @@ fn map_video_row(r: &Row<'_>) -> rusqlite::Result<VideoRow> {
     let likes: Option<i64> = r.get(6)?;
     let comments: Option<i64> = r.get(7)?;
     let subs: Option<i64> = r.get(23)?;
+    let source: String = r.get(13)?;
+    let channel_source: String = r.get(26)?;
+    let api_video = source == "youtube_data_api_v3";
+    let can_compare_to_channel = !api_video && source == channel_source;
     Ok(VideoRow {
         id: r.get(0)?,
         url: ynh_domain::video_url(&youtube_id),
@@ -648,7 +657,7 @@ fn map_video_row(r: &Row<'_>) -> rusqlite::Result<VideoRow> {
         first_discovered_at: r.get(10)?,
         last_refreshed_at: r.get(11)?,
         content_type: r.get(12)?,
-        source: r.get(13)?,
+        source,
         flags: r.get(14)?,
         pinned: r.get(15)?,
         hidden: r.get(16)?,
@@ -662,8 +671,16 @@ fn map_video_row(r: &Row<'_>) -> rusqlite::Result<VideoRow> {
             subscriber_count: subs,
             country: r.get(24)?,
         },
-        views_per_subscriber: crate::analytics::ratio(views, subs),
-        engagement_rate: crate::analytics::engagement_rate(views, likes, comments),
+        views_per_subscriber: if can_compare_to_channel {
+            crate::analytics::ratio(views, subs)
+        } else {
+            None
+        },
+        engagement_rate: if api_video {
+            None
+        } else {
+            crate::analytics::engagement_rate(views, likes, comments)
+        },
     })
 }
 
@@ -721,7 +738,8 @@ pub fn channel_detail(conn: &Connection, id: i64) -> Result<ChannelDetail> {
     .rows;
     let mut stmt = conn.prepare_cached(
         "SELECT observed_at, subscriber_count, view_count, video_count FROM channel_metrics
-         WHERE channel_id = ?1 ORDER BY observed_at DESC LIMIT 365",
+         WHERE channel_id = ?1 AND EXISTS(SELECT 1 FROM channels c WHERE c.id = ?1 AND c.source <> 'youtube_data_api_v3')
+         ORDER BY observed_at DESC LIMIT 365",
     )?;
     let mut history: Vec<MetricPoint> = stmt
         .query_map([id], |r| {
@@ -754,7 +772,8 @@ pub fn channel_detail(conn: &Connection, id: i64) -> Result<ChannelDetail> {
 pub fn video_history(conn: &Connection, video_id: i64) -> Result<Vec<MetricPoint>> {
     let mut stmt = conn.prepare_cached(
         "SELECT observed_at, view_count, like_count, comment_count FROM video_metrics
-         WHERE video_id = ?1 ORDER BY observed_at DESC LIMIT 365",
+         WHERE video_id = ?1 AND EXISTS(SELECT 1 FROM videos v WHERE v.id = ?1 AND v.source <> 'youtube_data_api_v3')
+         ORDER BY observed_at DESC LIMIT 365",
     )?;
     let mut rows: Vec<MetricPoint> = stmt
         .query_map([video_id], |r| {

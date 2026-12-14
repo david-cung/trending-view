@@ -1,10 +1,13 @@
 use rusqlite::types::Value;
 use ynh_domain::{flags, Channel, ContentType, DataSource, Video};
+use ynh_storage::analytics::{self, AnalysisSource};
 use ynh_storage::query::{
     query_channels, query_videos, ChannelQuery, ChannelSort, VideoQuery, VideoSort,
 };
 use ynh_storage::records::{upsert_channel, upsert_video};
 use ynh_storage::{migrations, synthetic, Database, DbOptions, StorageError};
+
+const SYNTHETIC_ANALYSIS: AnalysisSource = AnalysisSource::Synthetic;
 
 fn open() -> (tempfile::TempDir, Database) {
     let dir = tempfile::tempdir().unwrap();
@@ -487,12 +490,13 @@ fn synthetic_niche_assignment_is_idempotent() {
     synthetic::generate(&mut conn, 0, 270, 1, 100, |_| {}).unwrap();
     assert_eq!(synthetic::assign_niches(&conn).unwrap(), 270);
     assert_eq!(synthetic::assign_niches(&conn).unwrap(), 0);
-    let stats = ynh_storage::analytics::niche_distribution(&conn).unwrap();
+    let stats = ynh_storage::analytics::niche_distribution(&conn, SYNTHETIC_ANALYSIS).unwrap();
     assert_eq!(stats.len(), 27);
     assert!(stats.iter().all(|s| s.channels == 10));
 
     // Below DIST_SAMPLE the chart queries are exact and say so.
-    let countries = ynh_storage::analytics::country_distribution(&conn, None, 50).unwrap();
+    let countries =
+        ynh_storage::analytics::country_distribution(&conn, None, 50, SYNTHETIC_ANALYSIS).unwrap();
     assert_eq!((countries.sample_size, countries.population), (270, 270));
     let truth: Vec<(String, i64)> = conn
         .prepare(
@@ -512,7 +516,8 @@ fn synthetic_niche_assignment_is_idempotent() {
     got.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     assert_eq!(got, truth);
     let slug = &stats[0].slug;
-    let bands = ynh_storage::analytics::subscriber_bands(&conn, Some(slug)).unwrap();
+    let bands =
+        ynh_storage::analytics::subscriber_bands(&conn, Some(slug), SYNTHETIC_ANALYSIS).unwrap();
     assert_eq!((bands.sample_size, bands.population), (10, 10));
     assert_eq!(bands.items.iter().map(|b| b.channels).sum::<i64>(), 10);
 
@@ -533,7 +538,7 @@ fn synthetic_niche_assignment_is_idempotent() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    let stats = ynh_storage::analytics::niche_distribution(&conn).unwrap();
+    let stats = ynh_storage::analytics::niche_distribution(&conn, SYNTHETIC_ANALYSIS).unwrap();
     assert_eq!(stats.len(), 26);
     for s in &stats {
         assert_eq!(Some(&s.channels), truth.get(&s.slug), "{}", s.slug);
@@ -591,9 +596,80 @@ fn overview_counters_match_table_counts() {
         .unwrap();
     let o = check(&conn);
     assert!(o.channels < 401 && o.videos < 800);
-    ynh_storage::maintenance::purge_demo_data(&conn).unwrap();
+    ynh_storage::maintenance::purge_demo_data(&conn, false).unwrap();
+    let after_mock = check(&conn);
+    assert_eq!(after_mock.mock_channels, 0);
+    assert!(after_mock.synthetic_channels > 0);
+    assert_eq!(after_mock.videos, o.videos);
+    ynh_storage::maintenance::purge_demo_data(&conn, true).unwrap();
     let o = check(&conn);
     assert_eq!((o.channels, o.videos), (0, 0));
+}
+
+#[tokio::test]
+async fn reports_exclude_mock_and_api_rows_and_follow_source_changes() {
+    let (_dir, db) = open();
+    db.write(1, |c| {
+        let mut ch = full_channel(CH, Some(10));
+        ch.source = DataSource::YtDlp;
+        ch.country = Some("VN".into());
+        let id = upsert_channel(c, &ch, 100)?.id;
+        let niche: String = c.query_row("SELECT slug FROM niches ORDER BY id LIMIT 1", [], |r| r.get(0))?;
+        c.execute("INSERT INTO channel_niches(channel_id,niche_id,assigned_at) SELECT ?1,id,100 FROM niches WHERE slug=?2", rusqlite::params![id, niche])?;
+        let mock = Channel::stub("UCmockreport000000000000", "[MOCK] Report", DataSource::Mock);
+        let mock_id = upsert_channel(c, &mock, 101)?.id;
+        c.execute("INSERT INTO channel_niches(channel_id,niche_id,assigned_at) SELECT ?1,id,100 FROM niches WHERE slug=?2", rusqlite::params![mock_id, niche])?;
+        let actual = AnalysisSource::Extracted;
+        let plan = ynh_storage::query::explain(
+            c,
+            "SELECT id FROM channels WHERE source = ?
+             ORDER BY COALESCE(subscriber_count, -1) DESC, id DESC LIMIT 25",
+            &[Value::Text("yt_dlp".into())],
+        )?;
+        assert!(plan.iter().any(|line| line.contains("idx_market_channel_subs")));
+        assert!(plan.iter().all(|line| !line.contains("TEMP B-TREE")));
+        let sample = analytics::country_distribution(c, Some(&niche), 10, actual)?;
+        assert_eq!((sample.population, sample.sample_size), (1, 1));
+        assert_eq!(sample.items[0].key, "VN");
+        let video = video("zzzzzzzzzzz", CH, Some(123), true);
+        let video_id = upsert_video(c, &video, 100)?.id;
+        let row = query_videos(c, &VideoQuery { ids: Some(vec![video_id]), ..Default::default() })?;
+        assert_eq!(row.rows[0].view_count, Some(123));
+        assert_eq!(row.rows[0].views_per_subscriber, None);
+        assert_eq!(analytics::niche_insight(c, &niche, 100, actual)?.sample_videos, 0);
+        ch.source = DataSource::YoutubeDataApi;
+        upsert_channel(c, &ch, 101)?;
+        assert_eq!(analytics::country_distribution(c, Some(&niche), 10, actual)?.population, 0);
+        Ok(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn expires_api_data_without_deleting_retained_videos() {
+    let (_dir, db) = open();
+    db.write(1, |c| {
+        let now = 40 * 86_400;
+        let ch = full_channel(CH, Some(10));
+        let id = upsert_channel(c, &ch, 1)?.id;
+        upsert_video(c, &video("yyyyyyyyyyy", CH, Some(900), true), 1)?;
+        let mut recent = video("xxxxxxxxxxx", CH, Some(33), true);
+        recent.source = DataSource::YtDlp;
+        let kept = upsert_video(c, &recent, now)?.id;
+        assert_eq!(ynh_storage::maintenance::expire_api_batch(c, 365, now)?, 2);
+        assert_eq!(ynh_storage::maintenance::expire_api_batch(c, 365, now)?, 0);
+        let row = ynh_storage::records::load_channel(c, id)?.unwrap();
+        assert_eq!(row.title, CH);
+        assert!(row.subscriber_count.is_none());
+        let best: i64 =
+            c.query_row("SELECT top_video_id FROM channels WHERE id=?1", [id], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(best, kept);
+        assert!(ynh_storage::records::load_video(c, kept)?.is_some());
+        Ok(())
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -619,7 +695,15 @@ async fn small_channel_hits_walk_the_ratio_index() {
     drop(Database::open(&path, DbOptions::default()).unwrap());
     let mut conn = rusqlite::Connection::open(&path).unwrap();
     synthetic::generate(&mut conn, 0, 3000, 3, 1000, |_| {}).unwrap();
-    let rows = ynh_storage::analytics::small_channel_hits(&conn, 50_000, 10_000, None, 50).unwrap();
+    let rows = ynh_storage::analytics::small_channel_hits(
+        &conn,
+        50_000,
+        10_000,
+        None,
+        50,
+        SYNTHETIC_ANALYSIS,
+    )
+    .unwrap();
     assert!(!rows.is_empty());
     let mut channels = std::collections::HashSet::new();
     for w in rows.windows(2) {
@@ -652,7 +736,7 @@ fn refuses_newer_schema() {
         Err(other) => panic!("unexpected error {other}"),
         Ok(_) => panic!("expected SchemaTooNew"),
     }
-    assert_eq!(migrations::latest_version(), 8);
+    assert_eq!(migrations::latest_version(), 9);
 }
 
 #[tokio::test]

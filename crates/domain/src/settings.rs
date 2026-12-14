@@ -44,6 +44,7 @@ pub struct AppSettings {
     pub max_response_bytes: u64,
     pub requests_per_second: u32,
     pub daily_quota_units: u32,
+    pub daily_search_calls: u32,
     /// SQLite page cache per connection, in MiB.
     pub sqlite_cache_mib: u32,
     pub read_connections: u32,
@@ -79,6 +80,7 @@ impl Default for AppSettings {
             max_response_bytes: 8 * 1024 * 1024,
             requests_per_second: 5,
             daily_quota_units: 10_000,
+            daily_search_calls: 100,
             sqlite_cache_mib: 16,
             read_connections: 3,
             frontend_cache_rows: 2000,
@@ -110,6 +112,7 @@ impl AppSettings {
         self.max_response_bytes = self.max_response_bytes.clamp(64 * 1024, 64 * 1024 * 1024);
         clamp(&mut self.requests_per_second, 1, 50);
         clamp(&mut self.daily_quota_units, 1, 10_000_000);
+        clamp(&mut self.daily_search_calls, 1, 100_000);
         clamp(&mut self.sqlite_cache_mib, 1, 512);
         clamp(&mut self.read_connections, 1, 8);
         clamp(&mut self.frontend_cache_rows, 100, 50_000);

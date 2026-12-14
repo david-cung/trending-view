@@ -95,6 +95,45 @@ fn config(target: u32, keywords: &[&str]) -> CampaignConfig {
     }
 }
 
+#[tokio::test]
+async fn an_unconfigured_provider_leaves_the_campaign_in_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path().join("unconfigured.db"), DbOptions::default()).unwrap();
+    db.write(1, |c| {
+        ynh_storage::settings::save_app_settings(
+            c,
+            &AppSettings {
+                provider: ProviderKind::YoutubeDataApi,
+                ..Default::default()
+            },
+        )
+    })
+    .await
+    .unwrap();
+    let engine = Engine::new(EngineDeps {
+        db,
+        events: Arc::new(Recorder::default()),
+        secrets: Arc::new(MemorySecretStore::default()),
+        http: reqwest::Client::new(),
+        registry: ProviderRegistry::default(),
+        youtube_base_url: None,
+    })
+    .await
+    .unwrap();
+    let draft = engine.create_campaign(config(5, &["test"])).await.unwrap();
+    assert!(matches!(
+        engine.start_campaign(draft.id).await,
+        Err(ynh_engine::EngineError::Provider(
+            ynh_providers::ProviderError::NotConfigured(_)
+        ))
+    ));
+    assert_eq!(
+        engine.get_campaign(draft.id).await.unwrap().state,
+        CampaignState::Created
+    );
+    assert_eq!(engine.running_count(), 0);
+}
+
 async fn wait_for(
     engine: &Engine,
     id: i64,
@@ -657,13 +696,14 @@ async fn switching_provider_reloads_that_providers_quota() {
     engine.save_settings(real).await.unwrap();
     assert_eq!(
         engine.quota_status().used_units,
-        100,
-        "mock usage must not count against the real API budget"
+        0,
+        "neither mock usage nor legacy search units count against general API quota"
     );
     assert!(!engine.provider_info().has_api_key);
     engine.set_api_key("AIzaTestKeyForUnitTests").await.unwrap();
     assert!(engine.provider_info().has_api_key);
     assert!(engine.provider_info().configured);
+    assert_eq!(engine.quota_status().search.unwrap().used_calls, 1);
     engine.save_settings(mock_settings()).await.unwrap();
     assert_eq!(engine.quota_status().used_units, 9_000);
 }

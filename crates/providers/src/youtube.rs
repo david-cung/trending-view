@@ -1,6 +1,7 @@
 //! Official YouTube Data API v3 provider.
 //!
-//! Quota costs (units): search.list = 100, channels/videos/playlistItems/playlists.list = 1.
+//! Each search.list call uses one unit of the separate Search Queries bucket.
+//! Metadata list calls use the general quota bucket.
 //! The API key is sent as the `key` query parameter and is never logged: reqwest
 //! errors are stripped of their URL and the request URL is never formatted into
 //! log messages.
@@ -71,7 +72,12 @@ impl YoutubeDataApiProvider {
         self.limiter.until_ready().await;
         // Reserve only once the request is admitted: a cancel while waiting on
         // the limiter must not spend local quota.
-        self.cfg.quota.reserve(cost)?;
+        let quota = if endpoint == "search" {
+            &self.cfg.search_quota
+        } else {
+            &self.cfg.quota
+        };
+        quota.reserve(cost)?;
         let result = self.request_once(endpoint, params).await.and_then(|bytes| {
             serde_json::from_slice::<T>(&bytes)
                 .map_err(|e| ProviderError::Malformed(truncate(&e.to_string(), 200)))
@@ -88,7 +94,7 @@ impl YoutubeDataApiProvider {
                     attempt.neutral();
                 }
                 if err == ProviderError::QuotaExhausted {
-                    self.cfg.quota.mark_exhausted();
+                    quota.mark_exhausted();
                 }
                 Err(err)
             }
@@ -183,7 +189,7 @@ impl YoutubeDataApiProvider {
                 params.push(("videoDuration", v.clone()));
             }
         }
-        self.call("search", &params, 100).await
+        self.call("search", &params, 1).await
     }
 }
 
@@ -636,15 +642,21 @@ impl YoutubeProvider for YoutubeDataApiProvider {
             supports_language_filter: true,
             supports_channel_search: true,
             supports_statistics: true,
-            allows_metric_history: true,
-            policy_note: "Subject to the YouTube API Services Terms and Developer Policies. \
-                Stored API data must be refreshed or deleted within the retention window \
-                (default 30 days). Review the policies before exporting or sharing data.",
+            allows_metric_history: false,
+            policy_note: "Displays current API metadata and statistics. Stored API records expire \
+                within 30 days. Subject to the YouTube API Services Developer Policies.",
         }
     }
 
     fn quota_status(&self) -> QuotaStatus {
-        self.cfg.quota.status()
+        let mut status = self.cfg.quota.status();
+        let search = self.cfg.search_quota.status();
+        status.search = Some(crate::SearchQuota {
+            used_calls: search.used_units,
+            daily_limit: search.daily_limit,
+            exhausted: search.exhausted,
+        });
+        status
     }
 
     async fn search_videos(
@@ -801,9 +813,22 @@ impl YoutubeProvider for YoutubeDataApiProvider {
     }
 
     async fn check_connection(&self) -> Result<(), ProviderError> {
-        let params = [("part", "snippet".to_string()), ("hl", "en".to_string())];
-        let _: serde_json::Value = self.call("i18nLanguages", &params, 1).await?;
-        Ok(())
+        let params = [
+            ("part", "id".to_string()),
+            ("id", "jNQXAC9IVRw".to_string()),
+        ];
+        let response: serde_json::Value = self.call("videos", &params, 1).await?;
+        if response
+            .pointer("/items/0/id")
+            .and_then(serde_json::Value::as_str)
+            == Some("jNQXAC9IVRw")
+        {
+            Ok(())
+        } else {
+            Err(ProviderError::Malformed(
+                "YouTube check returned no video metadata".into(),
+            ))
+        }
     }
 }
 

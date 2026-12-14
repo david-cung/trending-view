@@ -22,13 +22,16 @@ function SettingsForm({ info }: { info: AppInfo }) {
   const qc = useQueryClient()
   const toast = useUi((s) => s.toast)
   const setLang = useUi((s) => s.setLang)
+  const setCampaignId = useUi((s) => s.setCampaignId)
   const [draft, setDraft] = useState<AppSettings>(info.settings)
   const [apiKey, setApiKey] = useState('')
-  const [confirmDemo, setConfirmDemo] = useState(false)
+  const [confirmDemo, setConfirmDemo] = useState<'mock' | 'all' | null>(null)
+  const [testing, setTesting] = useState(false)
   const stale = useQuery({ queryKey: ['stale'], queryFn: api.staleCounts })
   const exports = useQuery({ queryKey: ['export-history'], queryFn: api.exportHistory, refetchInterval: 5000 })
 
   const p = info.provider
+  const pendingProvider = draft.provider !== p.kind || (draft.provider === 'yt_dlp' && draft.extractor_binary_path !== info.settings.extractor_binary_path)
   const set = <K extends keyof AppSettings>(k: K, v: AppSettings[K]) => setDraft({ ...draft, [k]: v })
   const refresh = () => {
     qc.invalidateQueries({ queryKey: keys.appInfo })
@@ -94,23 +97,35 @@ function SettingsForm({ info }: { info: AppInfo }) {
             </Field>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Badge tone={p.kind === 'mock' ? 'amber' : p.configured ? 'green' : 'red'}>{p.capabilities.display_name}</Badge>
-              {p.capabilities.real_data ? <Badge tone="green">real data</Badge> : <Badge tone="amber">{t('source.mock')}</Badge>}
+              {p.kind === 'yt_dlp' && p.configured && <Badge tone="slate">{t('provider.extractorFound')}</Badge>}
               <span className="text-slate-500">
-                {t('provider.quota')}: {integer(p.quota.used_units, locale)}/{integer(p.quota.daily_limit, locale)} ({p.quota.day})
+                {t(p.quota.search ? 'provider.generalQuota' : 'provider.quota')}: {integer(p.quota.used_units, locale)}/{integer(p.quota.daily_limit, locale)} ({p.quota.day})
               </span>
+              {p.quota.search && <span className="text-slate-500">
+                {t('provider.searchQuota')}: {integer(p.quota.search.used_calls, locale)}/{integer(p.quota.search.daily_limit, locale)}
+              </span>}
             </div>
             <p className="text-xs text-slate-500">{p.capabilities.policy_note}</p>
+            {pendingProvider && <p className="text-xs text-amber-300">{t('provider.saveBeforeTest')}</p>}
             <Button
               size="sm"
               variant="outline"
-              onClick={() =>
-                run(async () => {
-                  const r = await api.testConnection()
-                  toast(r.ok ? 'success' : 'error', r.code ? `${r.code}: ${r.message}` : r.message)
-                })
-              }
+              disabled={pendingProvider || testing || !p.configured}
+              onClick={async () => {
+                setTesting(true)
+                try {
+                  await run(async () => {
+                    const r = await api.testConnection()
+                    toast(r.ok ? 'success' : 'error', r.ok
+                      ? t(p.kind === 'mock' ? 'provider.mockCheckOk' : 'provider.liveCheckOk')
+                      : r.code ? `${r.code}: ${r.message}` : r.message)
+                  })
+                } finally {
+                  setTesting(false)
+                }
+              }}
             >
-              {t('set.test')}
+              {t(testing ? 'provider.testing' : 'set.test')}
             </Button>
           </div>
           <div className="space-y-3">
@@ -164,6 +179,7 @@ function SettingsForm({ info }: { info: AppInfo }) {
           {num('retry_attempts', 'set.retries')}
           {num('request_timeout_secs', 'set.timeout')}
           {num('daily_quota_units', 'set.quota')}
+          {draft.provider === 'youtube_data_api' && num('daily_search_calls', 'provider.searchQuota')}
           {num('sqlite_cache_mib', 'set.cache')}
           {num('read_connections', 'set.readers')}
           {num('max_running_campaigns', 'set.runningCampaigns')}
@@ -178,7 +194,7 @@ function SettingsForm({ info }: { info: AppInfo }) {
           {num('retention_days', 'set.retentionDays')}
           {num('provider_log_retention_days', 'set.logRetention')}
           <div className="flex items-end pb-2">
-            <Switch checked={draft.metrics_history_enabled} onChange={(v) => set('metrics_history_enabled', v)} label={t('set.metricsHistory')} />
+            <Switch checked={draft.provider !== 'youtube_data_api' && draft.metrics_history_enabled} onChange={(v) => set('metrics_history_enabled', v)} disabled={draft.provider === 'youtube_data_api'} label={t('set.metricsHistory')} />
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3 border-t border-slate-800 px-4 py-3 text-sm">
@@ -192,7 +208,10 @@ function SettingsForm({ info }: { info: AppInfo }) {
           })}>
             {t('set.purgeStale')}
           </Button>
-          <Button size="sm" variant="danger" className="ml-auto" onClick={() => setConfirmDemo(true)}>
+          <Button size="sm" variant="danger" className="ml-auto" onClick={() => setConfirmDemo('mock')}>
+            {t('set.purgeMock')}
+          </Button>
+          <Button size="sm" variant="danger" onClick={() => setConfirmDemo('all')}>
             {t('set.purgeDemo')}
           </Button>
         </div>
@@ -255,17 +274,18 @@ function SettingsForm({ info }: { info: AppInfo }) {
       </Card>
 
       <Dialog
-        open={confirmDemo}
-        onClose={() => setConfirmDemo(false)}
-        title={t('set.purgeDemo')}
+        open={confirmDemo !== null}
+        onClose={() => setConfirmDemo(null)}
+        title={t(confirmDemo === 'all' ? 'set.purgeDemo' : 'set.purgeMock')}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setConfirmDemo(false)}>
+            <Button variant="ghost" onClick={() => setConfirmDemo(null)}>
               {t('common.cancel')}
             </Button>
             <Button variant="danger" onClick={() => run(async () => {
-              const r = await api.purgeDemo()
-              setConfirmDemo(false)
+              const r = await api.purgeDemo(confirmDemo === 'all')
+              setConfirmDemo(null)
+              setCampaignId(null)
               toast('success', `${r.channels_deleted} channels, ${r.videos_deleted} videos deleted`)
               qc.invalidateQueries()
             })}>
@@ -274,7 +294,7 @@ function SettingsForm({ info }: { info: AppInfo }) {
           </>
         }
       >
-        <p className="text-sm text-slate-300">{t('set.purgeDemoConfirm')}</p>
+        <p className="text-sm text-slate-300">{t(confirmDemo === 'all' ? 'set.purgeDemoConfirm' : 'set.purgeMockConfirm')}</p>
       </Dialog>
     </div>
   )

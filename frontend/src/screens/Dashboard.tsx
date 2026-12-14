@@ -1,32 +1,29 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, Pause, Play, Search, Square } from 'lucide-react'
+import { useEffect, useId, useMemo, useState } from 'react'
+import { Activity, CircleCheck, CirclePlay, Crosshair, Pause, Play, Search, Settings, SlidersHorizontal, Square, TriangleExclamationPoint, Users } from 'lucide-react'
 import { api } from '@/lib/ipc'
-import { useT } from '@/lib/i18n'
+import { nicheName, useT } from '@/lib/i18n'
 import { useUi } from '@/store/ui'
-import { errorMessage, invalidateCampaigns, useAppInfo, useCampaigns, useOverview, useProgress } from '@/lib/queries'
+import { errorMessage, invalidateCampaigns, useAppInfo, useCampaigns, useNiches, useOverview, useProgress } from '@/lib/queries'
 import { useQueryClient } from '@tanstack/react-query'
 import { canPause, canStop, defaultConfig, parseKeywords, STARTABLE_STATES } from '@/lib/campaign'
-import { integer, percent } from '@/lib/format'
+import { integer, percent, UNKNOWN } from '@/lib/format'
 import type { CampaignConfig } from '@/lib/types'
 import { Button, Field, Input, Select, Stat } from '@/components/ui'
 import { AdvancedCampaignFields, RegionSelect, TargetInput } from '@/components/CampaignForm'
 import { ProgressPanel } from '@/components/ProgressPanel'
 import { ChannelTable } from '@/components/ChannelTable'
 
-function ratioPct(num: number, den: number): number | null {
-  if (!den || den <= 0) return null
-  return Math.max(0, Math.min(100, (num / den) * 100))
-}
-
 export function Dashboard() {
-  const { t, locale } = useT()
+  const { t, lang, locale } = useT()
   const qc = useQueryClient()
   const niche = useUi((s) => s.niche)
   const campaignId = useUi((s) => s.campaignId)
   const setCampaignId = useUi((s) => s.setCampaignId)
+  const setScreen = useUi((s) => s.setScreen)
   const toast = useUi((s) => s.toast)
   const info = useAppInfo()
   const overview = useOverview()
+  const niches = useNiches()
   const campaigns = useCampaigns()
   const progress = useProgress(campaignId)
   const [config, setConfig] = useState<CampaignConfig>(() => defaultConfig(niche))
@@ -36,6 +33,7 @@ export function Dashboard() {
   const [search, setSearch] = useState('')
   const [debounced, setDebounced] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('')
+  const advancedId = useId()
 
   const [prevNiche, setPrevNiche] = useState(niche)
   if (niche !== prevNiche) {
@@ -46,10 +44,6 @@ export function Dashboard() {
     const h = setTimeout(() => setDebounced(search.trim()), 250)
     return () => clearTimeout(h)
   }, [search])
-  useEffect(() => {
-    if (campaignId === null && campaigns.data?.length) setCampaignId(campaigns.data[0].id)
-  }, [campaignId, campaigns.data, setCampaignId])
-
   const current = campaigns.data?.find((c) => c.id === campaignId) ?? null
   const p = progress.data
   const state = p?.state ?? current?.state
@@ -80,170 +74,192 @@ export function Dashboard() {
     () => ({
       search: debounced || null,
       campaign_id: campaignId,
-      campaign_status: statusFilter || null,
+      campaign_status: campaignId === null ? null : statusFilter || null,
       niche_slug: campaignId ? null : niche,
     }),
     [debounced, campaignId, statusFilter, niche],
   )
 
   const isMock = info.data?.provider.kind === 'mock'
-  const channels = p?.discovered_channels ?? overview.data?.channels ?? 0
-  const videos = p?.discovered_videos ?? overview.data?.videos ?? 0
-  const channelProgress = p ? ratioPct(p.discovered_channels, p.target_channels) : null
-  const videoCoverage = p ? ratioPct(p.channels_with_video, Math.max(p.discovered_channels, 1)) : null
-  const qualifiedProgress = p ? ratioPct(p.qualified_channels, p.target_channels) : null
-  const completionProgress = p ? p.completion_pct : null
+  const providerMissing = info.data?.provider.configured === false
+  const channels = campaignId === null ? overview.data?.channels : p?.discovered_channels ?? current?.discovered_channels
+  const videos = campaignId === null ? overview.data?.videos : p?.discovered_videos ?? current?.discovered_videos
+  const activeNiche = niches.data?.find((n) => n.slug === config.niche_slug)
+  const actions = state && campaignId !== null && (
+    <>
+      {STARTABLE_STATES.includes(state) && state !== 'COMPLETED' && state !== 'CREATED' && (
+        <Button size="sm" variant="success" onClick={() => run(() => api.startCampaign(campaignId))} disabled={busy || providerMissing}>
+          <Play className="size-3.5" aria-hidden="true" />
+          {t('dash.resume')}
+        </Button>
+      )}
+      {canPause(state) && (
+        <Button size="sm" variant="outline" onClick={() => run(() => api.pauseCampaign(campaignId))} disabled={busy}>
+          <Pause className="size-3.5" aria-hidden="true" />
+          {t('dash.pause')}
+        </Button>
+      )}
+      {canStop(state) && (
+        <Button size="sm" variant="outline" className="text-rose-300" onClick={() => run(() => api.stopCampaign(campaignId))} disabled={busy}>
+          <Square className="size-3.5" aria-hidden="true" />
+          {t('dash.stop')}
+        </Button>
+      )}
+    </>
+  )
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden p-2.5 md:p-3">
-      <section className="shrink-0 rounded-lg border border-[#1e2a3d] bg-[#0d1524]/90 p-2.5">
-        <div className="grid grid-cols-1 items-end gap-2 lg:grid-cols-[minmax(140px,0.9fr)_minmax(200px,1.4fr)_minmax(110px,0.7fr)_auto]">
-          <RegionSelect config={config} onChange={setConfig} />
-          <Field label={t('dash.keywords')} hint={t('dash.keywordsHint')}>
-            <Input
-              value={keywordText}
-              onChange={(e) => setKeywordText(e.target.value)}
-              placeholder="pokemon cards, nintendo"
-              aria-label={t('dash.keywords')}
-            />
-          </Field>
-          <TargetInput config={config} onChange={setConfig} />
-          <div className="flex flex-wrap gap-1.5 pb-0.5">
-            <Button variant="success" onClick={start} disabled={busy} data-testid="start-campaign">
-              <Play className="h-3.5 w-3.5" />
-              {t('dash.start')}
-            </Button>
-            {current && state && STARTABLE_STATES.includes(state) && state !== 'COMPLETED' && state !== 'CREATED' && (
-              <Button variant="success" onClick={() => run(() => api.startCampaign(current.id))} disabled={busy}>
-                <Play className="h-3.5 w-3.5" />
-                {t('dash.resume')}
-              </Button>
-            )}
-            <Button
-              variant="warning"
-              onClick={() => current && run(() => api.pauseCampaign(current.id))}
-              disabled={busy || !current || !state || !canPause(state)}
-            >
-              <Pause className="h-3.5 w-3.5" />
-              {t('dash.pause')}
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => current && run(() => api.stopCampaign(current.id))}
-              disabled={busy || !current || !state || !canStop(state)}
-            >
-              <Square className="h-3.5 w-3.5" />
-              {t('dash.stop')}
-            </Button>
-          </div>
+    <div className="workspace-surface h-full overflow-y-auto">
+      <div className="mx-auto flex h-full max-w-[1680px] min-w-0 flex-col gap-4 p-3 sm:p-5 lg:gap-5 lg:p-6">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+          <h1 className="text-[clamp(1.5rem,2.6vw,2.125rem)] leading-tight font-semibold tracking-tight text-slate-50">{t('nav.dashboard')}</h1>
+          <Button variant="outline" onClick={() => setScreen('campaigns')}>
+            {t('nav.campaigns')}
+          </Button>
         </div>
-        <button
-          className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-slate-200"
-          onClick={() => setAdvanced((a) => !a)}
-        >
-          {advanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          {t('dash.advanced')}
-        </button>
-        {advanced && (
-          <div className="mt-2.5 border-t border-[#1e2a3d] pt-2.5">
-            <AdvancedCampaignFields
-              config={config}
-              onChange={setConfig}
-              keywordText={keywordText}
-              onKeywordText={setKeywordText}
-              showKeywords={false}
-              showNiche
-            />
-          </div>
-        )}
-        {isMock && <p className="mt-2 text-[11px] text-amber-300/90">{t('provider.mockHint')}</p>}
-      </section>
 
-      <div className="grid shrink-0 grid-cols-2 gap-2 xl:grid-cols-4">
-        <Stat
-          tone="slate"
-          label={t('dash.channels')}
-          value={integer(channels, locale)}
-          sub={p ? t('dash.discovered') : undefined}
-          progress={channelProgress}
-        />
-        <Stat
-          tone="violet"
-          label={t('dash.videos')}
-          value={integer(videos, locale)}
-          sub={p ? t('dash.discovered') : undefined}
-          progress={videoCoverage}
-        />
-        <Stat
-          tone="green"
-          label={t('dash.qualified')}
-          value={p ? integer(p.qualified_channels, locale) : '—'}
-          sub={p ? `${integer(p.channels_with_video, locale)} ${t('dash.withVideo')}` : undefined}
-          progress={qualifiedProgress}
-        />
-        <Stat
-          tone="amber"
-          label={t('dash.completion')}
-          value={p ? percent(p.completion_pct / 100, 0, locale) : '—'}
-          sub={p ? `${integer(p.qualified_channels, locale)} / ${integer(p.target_channels, locale)} ${t('dash.ofTarget')}` : undefined}
-          progress={completionProgress}
-        />
-      </div>
-
-      {p ? (
-        <div className="shrink-0">
-          <ProgressPanel p={p} name={current?.name} />
+        <div className="grid shrink-0 grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
+          <Stat tone="blue" icon={Users} label={t('dash.channels')} value={channels == null ? UNKNOWN : integer(channels, locale)} />
+          <Stat tone="violet" icon={CirclePlay} label={t('dash.videos')} value={videos == null ? UNKNOWN : integer(videos, locale)} />
+          <Stat tone="green" icon={CircleCheck} label={t('dash.qualified')} value={p ? integer(p.qualified_channels, locale) : UNKNOWN} />
+          <Stat tone="amber" icon={Crosshair} label={t('dash.completion')} value={p ? percent(p.completion_pct / 100, 0, locale) : UNKNOWN} />
         </div>
-      ) : (
-        <div className="shrink-0 rounded-lg border border-dashed border-[#1e2a3d] px-3 py-2 text-[12px] text-slate-500">{t('dash.noCampaign')}</div>
-      )}
 
-      <div className="min-h-0 flex-1">
-        <ChannelTable
-          query={tableQuery}
-          showCampaignStatus={campaignId !== null}
-          toolbar={
-            <>
-              <div className="relative min-w-[200px] flex-1 max-w-md">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
-                <Input
-                  className="h-8 pl-8 text-xs"
-                  placeholder={t('dash.searchPlaceholder')}
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  aria-label={t('common.search')}
-                />
-              </div>
-              <Select
-                className="h-8 w-48 text-xs"
-                value={campaignId ?? ''}
-                onChange={(e) => setCampaignId(e.target.value ? Number(e.target.value) : null)}
-                aria-label={t('filter.campaign')}
-              >
-                <option value="">{t('common.all')}</option>
-                {(campaigns.data ?? []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    #{c.id} {c.name}
-                  </option>
-                ))}
-              </Select>
-              {campaignId !== null && (
-                <Select
-                  className="h-8 w-36 text-xs"
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  aria-label={t('filter.campaignStatus')}
-                >
-                  <option value="">{t('common.all')}</option>
-                  <option value="qualified">{t('cstatus.qualified')}</option>
-                  <option value="discovered">{t('cstatus.discovered')}</option>
-                  <option value="filtered">{t('cstatus.filtered')}</option>
-                  <option value="unavailable">{t('cstatus.unavailable')}</option>
-                </Select>
+        <div className="grid shrink-0 items-start gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+          <form
+            className="min-w-0 rounded-xl border border-navy-700 bg-navy-850 p-4 sm:p-5"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!busy && !providerMissing) void start()
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-50">{t('dash.quickStart')}</h2>
+              {activeNiche && (
+                <span className="rounded-full bg-sky-400/10 px-2.5 py-1 text-xs font-medium text-sky-200">
+                  {t('dash.activeNiche', { niche: nicheName(lang, activeNiche) })}
+                </span>
               )}
-            </>
-          }
-        />
+            </div>
+            <div className="mt-4 grid grid-cols-2 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(105px,0.65fr)]">
+              <Field label={t('dash.keywords')} hint={t('dash.keywordsHint')} className="col-span-2 sm:col-span-1">
+                <Input
+                  value={keywordText}
+                  onChange={(e) => setKeywordText(e.target.value)}
+                  placeholder="pokemon cards, nintendo"
+                  aria-label={t('dash.keywords')}
+                />
+              </Field>
+              <RegionSelect config={config} onChange={setConfig} />
+              <TargetInput config={config} onChange={setConfig} />
+            </div>
+            {providerMissing && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/20 bg-amber-400/10 px-3 py-2 text-xs text-amber-100" role="status">
+                <span className="flex min-w-0 items-center gap-2">
+                  <TriangleExclamationPoint className="size-4 shrink-0" aria-hidden="true" />
+                  {t(info.data?.provider.kind === 'yt_dlp' ? 'provider.extractorMissing' : 'provider.keyMissing')}
+                </span>
+                <Button size="sm" variant="outline" onClick={() => setScreen('settings')}>
+                  <Settings className="size-3.5" aria-hidden="true" />
+                  {t('nav.settings')}
+                </Button>
+              </div>
+            )}
+            {isMock && <p className="mt-3 text-xs text-amber-200">{t('provider.mockHint')}</p>}
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-navy-700 pt-3">
+              <Button variant="ghost" aria-expanded={advanced} aria-controls={advancedId} onClick={() => setAdvanced((a) => !a)}>
+                <SlidersHorizontal className="size-4 text-slate-400" aria-hidden="true" />
+                {t('dash.advanced')}
+              </Button>
+              <Button type="submit" variant="primary" className="h-9" disabled={busy || providerMissing} data-testid="start-campaign">
+                <Play className="size-4" aria-hidden="true" />
+                {t('dash.start')}
+              </Button>
+            </div>
+            <div id={advancedId} hidden={!advanced} className={advanced ? 'mt-3 border-t border-navy-700 pt-3' : undefined}>
+              {advanced && (
+                <AdvancedCampaignFields
+                  config={config}
+                  onChange={setConfig}
+                  keywordText={keywordText}
+                  onKeywordText={setKeywordText}
+                  showKeywords={false}
+                  showNiche
+                />
+              )}
+            </div>
+          </form>
+
+          {p ? (
+            <ProgressPanel p={p} name={current?.name} compact actions={actions} />
+          ) : (
+            <section className="min-w-0 rounded-xl border border-navy-700 bg-navy-850 p-4 sm:p-5">
+              <h2 className="text-base font-semibold text-slate-50">{t('dash.currentCampaign')}</h2>
+              <div className="mt-3 flex min-h-20 items-center gap-3 rounded-lg border border-dashed border-navy-700 bg-navy-900/75 p-3">
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-navy-800 text-sky-300">
+                  <Activity className="size-[18px]" aria-hidden="true" />
+                </span>
+                <p className="text-sm text-slate-400">
+                  {campaignId !== null ? current?.name ?? t('common.loading') : t(campaigns.data?.length ? 'dash.selectCampaign' : 'dash.noCampaign')}
+                </p>
+              </div>
+              {actions && <div className="mt-3 flex flex-wrap gap-2">{actions}</div>}
+            </section>
+          )}
+        </div>
+
+        <section className="flex min-h-64 min-w-0 flex-1 flex-col gap-2" aria-labelledby="dashboard-results">
+          <h2 id="dashboard-results" className="text-base font-semibold text-slate-50">{t('dash.results')}</h2>
+          <div className="flex min-h-0 flex-1">
+            <ChannelTable
+              query={tableQuery}
+              showCampaignStatus={campaignId !== null}
+              toolbar={
+                <>
+                  <div className="relative min-w-32 max-w-md flex-1 basis-44">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 size-4 text-slate-400" aria-hidden="true" />
+                    <Input
+                      className="pl-8"
+                      placeholder={t('dash.searchPlaceholder')}
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      aria-label={t('common.search')}
+                    />
+                  </div>
+                  <Select
+                    className="max-w-full w-44 text-xs"
+                    value={campaignId ?? ''}
+                    onChange={(e) => {
+                      setCampaignId(e.target.value ? Number(e.target.value) : null)
+                      setStatusFilter('')
+                    }}
+                    aria-label={t('filter.campaign')}
+                  >
+                    <option value="">{t('dash.allCampaigns')}</option>
+                    {(campaigns.data ?? []).map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </Select>
+                  {campaignId !== null && (
+                    <Select
+                      className="max-w-full w-36 text-xs"
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value)}
+                      aria-label={t('filter.campaignStatus')}
+                    >
+                      <option value="">{t('dash.allStatuses')}</option>
+                      <option value="qualified">{t('cstatus.qualified')}</option>
+                      <option value="discovered">{t('cstatus.discovered')}</option>
+                      <option value="filtered">{t('cstatus.filtered')}</option>
+                      <option value="unavailable">{t('cstatus.unavailable')}</option>
+                    </Select>
+                  )}
+                </>
+              }
+            />
+          </div>
+        </section>
       </div>
     </div>
   )

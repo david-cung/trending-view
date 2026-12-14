@@ -1,10 +1,11 @@
 # Analytics
 
-All metrics are computed from **the data stored locally** — the channels and
-videos your campaigns happened to discover through keyword search. That is a
-biased sample (search ranking, keywords, region, quota), not a census of
-YouTube. No metric predicts future performance. Mock and synthetic rows are
-included only when they are what you collected; the UI labels them.
+Market charts and niche insights use the local **yt-dlp** discovery sample.
+Search ranking, keywords and quotas shape the sample. Demo and benchmark rows
+are excluded from reports. The explorers display current, unmodified YouTube
+Data API values. Historical and derived metrics are disabled for API records.
+The [YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies)
+describe the restrictions on aggregate and derived API data.
 
 Unknown inputs are never treated as zero: if any input is `NULL`, the derived
 value is `NULL` and the UI shows `—`.

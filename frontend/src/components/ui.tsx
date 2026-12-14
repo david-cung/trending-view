@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
-import { X } from 'lucide-react'
+import { X, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/format'
 
 type Variant = 'default' | 'primary' | 'danger' | 'warning' | 'success' | 'ghost' | 'outline'
@@ -7,7 +7,7 @@ type Size = 'sm' | 'md' | 'icon'
 
 const variants: Record<Variant, string> = {
   default: 'bg-[#1a2436] text-slate-100 hover:bg-[#223049] border border-[#2a384e]',
-  primary: 'bg-red-600 text-white hover:bg-red-500',
+  primary: 'bg-rose-600 text-white hover:bg-rose-500',
   danger: 'bg-rose-600 text-white hover:bg-rose-500',
   warning: 'bg-amber-500 text-slate-950 hover:bg-amber-400 font-semibold',
   success: 'bg-emerald-600 text-white hover:bg-emerald-500 font-semibold',
@@ -97,7 +97,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
 export function Field({ label, hint, children, className }: { label: ReactNode; hint?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <label className={cn('flex min-w-0 flex-col gap-1', className)}>
-      <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500" title={typeof hint === 'string' ? hint : undefined}>
+      <span className="text-xs font-medium text-slate-300" title={typeof hint === 'string' ? hint : undefined}>
         {label}
       </span>
       {children}
@@ -140,10 +140,12 @@ export function Progress({
   value,
   className,
   tone = 'red',
+  label,
 }: {
   value: number
   className?: string
   tone?: 'red' | 'amber' | 'green' | 'blue' | 'violet' | 'slate'
+  label?: string
 }) {
   const color = {
     red: 'bg-red-500',
@@ -155,8 +157,8 @@ export function Progress({
   }[tone]
   const v = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0))
   return (
-    <div className={cn('h-1 w-full overflow-hidden rounded-full bg-[#1a2436]', className)} role="progressbar" aria-valuenow={Math.round(v)} aria-valuemin={0} aria-valuemax={100}>
-      <div className={cn('h-full rounded-full transition-[width] duration-500', color)} style={{ width: `${v}%` }} />
+    <div className={cn('h-1 w-full overflow-hidden rounded-full bg-navy-700', className)} role="progressbar" aria-label={label} aria-valuenow={Math.round(v)} aria-valuemin={0} aria-valuemax={100}>
+      <div className={cn('h-full rounded-full motion-safe:transition-[width] motion-safe:duration-500', color)} style={{ width: `${v}%` }} />
     </div>
   )
 }
@@ -219,6 +221,7 @@ export function Stat({
   tone,
   progress,
   children,
+  icon: Icon,
 }: {
   label: ReactNode
   value: ReactNode
@@ -227,6 +230,7 @@ export function Stat({
   /** 0–100 bar under the value; omit when unknown. */
   progress?: number | null
   children?: ReactNode
+  icon?: LucideIcon
 }) {
   const color = {
     red: 'text-red-400',
@@ -238,10 +242,17 @@ export function Stat({
   }[tone]
   const barTone = tone === 'slate' ? 'slate' : tone
   return (
-    <div className="rounded-lg border border-[#1e2a3d] bg-[#0d1524] px-2.5 py-2">
-      <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">{label}</div>
-      <div className={cn('mt-0.5 text-[22px] font-bold leading-none tabular-nums tracking-tight', color)}>{value}</div>
-      {sub && <div className="mt-0.5 text-[10px] text-slate-500">{sub}</div>}
+    <div className={cn('min-w-0 rounded-lg border border-navy-700 bg-navy-850', Icon ? 'px-3 py-3 sm:px-4' : 'px-2.5 py-2')}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-xs font-medium text-slate-400">{label}</div>
+        {Icon && (
+          <span className={cn('grid size-7 shrink-0 place-items-center rounded-md bg-navy-800', color)}>
+            <Icon className="size-4" aria-hidden="true" />
+          </span>
+        )}
+      </div>
+      <div className={cn('mt-1 font-semibold leading-none tabular-nums tracking-tight', Icon ? 'text-[clamp(1.25rem,2.1vw,1.75rem)] text-slate-50' : `text-[22px] ${color}`)}>{value}</div>
+      {sub && <div className="mt-1 text-[11px] text-slate-400">{sub}</div>}
       {progress != null && Number.isFinite(progress) && <Progress className="mt-1.5" value={progress} tone={barTone} />}
       {children}
     </div>

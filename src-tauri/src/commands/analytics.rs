@@ -1,7 +1,8 @@
 use tauri::State;
 use ynh_domain::time::now_ts;
 use ynh_storage::analytics::{
-    self, Bucket, NicheInsight, NicheStat, Sampled, SubscriberBand, TimeBucket, TopMetric,
+    self, AnalysisSource, Bucket, NicheInsight, NicheStat, Sampled, SubscriberBand, TimeBucket,
+    TopMetric,
 };
 use ynh_storage::query::{ChannelRow, VideoRow};
 
@@ -9,12 +10,14 @@ use super::{check_id, check_token};
 use crate::error::CmdResult;
 use crate::state::AppState;
 
+const MARKET_SOURCE: AnalysisSource = AnalysisSource::Extracted;
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn niche_distribution(state: State<'_, AppState>) -> CmdResult<Vec<NicheStat>> {
     Ok(state
         .engine
         .db()
-        .read(analytics::niche_distribution)
+        .read(|c| analytics::niche_distribution(c, MARKET_SOURCE))
         .await?)
 }
 
@@ -24,7 +27,7 @@ pub async fn niche_insight(state: State<'_, AppState>, slug: String) -> CmdResul
     Ok(state
         .engine
         .db()
-        .read(move |c| analytics::niche_insight(c, &slug, now_ts()))
+        .read(move |c| analytics::niche_insight(c, &slug, now_ts(), MARKET_SOURCE))
         .await?)
 }
 
@@ -38,7 +41,7 @@ pub async fn country_distribution(
     Ok(state
         .engine
         .db()
-        .read(move |c| analytics::country_distribution(c, niche.as_deref(), limit))
+        .read(move |c| analytics::country_distribution(c, niche.as_deref(), limit, MARKET_SOURCE))
         .await?)
 }
 
@@ -52,7 +55,7 @@ pub async fn language_distribution(
     Ok(state
         .engine
         .db()
-        .read(move |c| analytics::language_distribution(c, niche.as_deref(), limit))
+        .read(move |c| analytics::language_distribution(c, niche.as_deref(), limit, MARKET_SOURCE))
         .await?)
 }
 
@@ -65,7 +68,7 @@ pub async fn subscriber_bands(
     Ok(state
         .engine
         .db()
-        .read(move |c| analytics::subscriber_bands(c, niche.as_deref()))
+        .read(move |c| analytics::subscriber_bands(c, niche.as_deref(), MARKET_SOURCE))
         .await?)
 }
 
@@ -84,7 +87,7 @@ pub async fn top_videos(
     Ok(state
         .engine
         .db()
-        .read(move |c| analytics::top_videos(c, metric, niche, campaign_id, limit))
+        .read(move |c| analytics::top_videos(c, metric, niche, campaign_id, limit, MARKET_SOURCE))
         .await?)
 }
 
@@ -99,7 +102,7 @@ pub async fn top_channels(
     Ok(state
         .engine
         .db()
-        .read(move |c| analytics::top_channels(c, by_views, niche, limit))
+        .read(move |c| analytics::top_channels(c, by_views, niche, limit, MARKET_SOURCE))
         .await?)
 }
 
@@ -118,7 +121,14 @@ pub async fn small_channel_hits(
         .engine
         .db()
         .read(move |c| {
-            analytics::small_channel_hits(c, max_subscribers, min_views, niche.as_deref(), limit)
+            analytics::small_channel_hits(
+                c,
+                max_subscribers,
+                min_views,
+                niche.as_deref(),
+                limit,
+                MARKET_SOURCE,
+            )
         })
         .await?)
 }
@@ -138,7 +148,14 @@ pub async fn publication_frequency(
         .engine
         .db()
         .read(move |c| {
-            analytics::publication_frequency(c, niche.as_deref(), channel_id, weeks, now_ts())
+            analytics::publication_frequency(
+                c,
+                niche.as_deref(),
+                channel_id,
+                weeks,
+                now_ts(),
+                MARKET_SOURCE,
+            )
         })
         .await?)
 }

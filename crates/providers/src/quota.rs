@@ -12,6 +12,14 @@ pub struct QuotaStatus {
     pub daily_limit: u64,
     pub remaining_units: u64,
     pub exhausted: bool,
+    pub search: Option<SearchQuota>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SearchQuota {
+    pub used_calls: u64,
+    pub daily_limit: u64,
+    pub exhausted: bool,
 }
 
 /// Locally tracked estimate of quota usage. The provider is the source of truth:
@@ -90,6 +98,7 @@ impl QuotaTracker {
             daily_limit: inner.limit,
             remaining_units: inner.limit.saturating_sub(inner.used),
             exhausted: inner.exhausted || inner.used >= inner.limit,
+            search: None,
         }
     }
 }

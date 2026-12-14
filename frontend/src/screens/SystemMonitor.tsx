@@ -70,7 +70,10 @@ export function SystemMonitor() {
         <Stat tone="blue" label={t('sys.total')} value={r ? bytes(r.total_memory_bytes) : '—'} sub={r ? `${t('sys.core')}: ${bytes(r.core.memory_bytes)}` : t('sys.unavailable')} />
         <Stat tone="red" label={t('sys.cpu')} value={r ? `${decimal(r.total_cpu_percent, 1, locale)}%` : '—'} sub={r ? `${r.cpu_count} logical CPUs` : undefined} />
         <Stat tone="green" label={t('sys.workers')} value={`${s.runtime.active_workers}/${s.runtime.max_workers}`} sub={`${s.runtime.running_campaigns} running campaigns`} />
-        <Stat tone="amber" label={t('provider.quota')} value={`${integer(s.quota.used_units, locale)}`} sub={`/ ${integer(s.quota.daily_limit, locale)} · ${s.quota.day}${s.quota.exhausted ? ' · exhausted' : ''}`} />
+        <Stat tone="amber" label={t(s.quota.search ? 'provider.generalQuota' : 'provider.quota')} value={`${integer(s.quota.used_units, locale)}`} sub={`/ ${integer(s.quota.daily_limit, locale)} · ${s.quota.day}`} />
+        {s.quota.search && (
+          <Stat tone="amber" label={t('provider.searchQuota')} value={integer(s.quota.search.used_calls, locale)} sub={`/ ${integer(s.quota.search.daily_limit, locale)} · ${s.quota.day}`} />
+        )}
       </div>
       <Card title={`${t('sys.memory')} & ${t('sys.cpu')}`}>
         <div className="p-2">{history.length > 1 ? <Chart option={option} height={220} /> : <Empty>{t('common.loading')}</Empty>}</div>

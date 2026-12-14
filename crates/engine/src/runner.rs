@@ -483,7 +483,11 @@ async fn execute(
         .fetch_add(1, Ordering::Relaxed);
     let _guard = WorkerGuard(&shared.metrics.active_workers);
     let kind = job.payload.kind();
-    let cost = i64::from(quota_cost(kind));
+    let cost = if ctx.provider_id == ynh_providers::youtube::PROVIDER_ID {
+        1
+    } else {
+        i64::from(quota_cost(kind))
+    };
     let started = Instant::now();
     let result = tokio::select! {
         r = call(&ctx, &job.payload) => Some(r),

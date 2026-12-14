@@ -22,6 +22,8 @@ No CAPTCHA/proxy/key-rotation evasion; pause on access denial.
 - Search videos: `ytsearchN:` + `--print "%()j"` (needs channel id; flat search alone is insufficient).
 - Search channels: results URL with channel filter `sp=EgIQAg`.
 - Uploads: `channel/UC…/videos` flat playlist (UU… mapped the same way).
+- **Test connection** requests one YouTube search result without downloading media.
+- Region and language selections guide dictionary keyword expansion in yt-dlp campaigns.
 - Local daily budget uses soft unit cost `1` per process invocation (not Google quota).
 
 ## YouTube Data API v3
@@ -30,20 +32,22 @@ No CAPTCHA/proxy/key-rotation evasion; pause on access denial.
 
 | Call | Cost (units) | Used for |
 | --- | --- | --- |
-| `search.list` (`type=video` or `channel`) | 100 | discovery by keyword |
+| `search.list` (`type=video` or `channel`) | 1 search call | discovery by keyword |
 | `channels.list` (`part=snippet,statistics,contentDetails`, ≤ 50 ids) | 1 | channel details |
 | `videos.list` (`part=snippet,statistics,contentDetails`, ≤ 50 ids) | 1 | video details |
-| `i18nLanguages.list` | 1 | *Test connection* in Settings |
+| `videos.list` with the ID of a public video | 1 | *Test connection* in Settings |
 | `playlistItems.list` (uploads playlist) | 1 | recent uploads of a channel |
 
-Default daily quota is 10 000 units (configurable in Settings to match the
-Google Cloud project). The Campaign form shows the worst-case search cost:
-`keywords × search kinds × max pages × 100`.
+The default local budgets are 100 search calls and 10,000 general quota units
+per day. Settings can match the limits on the Google Cloud project. The
+campaign form shows planned search calls before retries:
+`keywords × search kinds × max pages`. See the
+[Google quota reference](https://developers.google.com/youtube/data/determine_quota_cost).
 
 ### Request path
 
 ```
-rate limiter → breaker.try_acquire()? → quota.reserve(cost)?
+breaker.try_acquire()? → rate limiter → quota.reserve(cost)?
    → GET (rustls, per-request timeout = request_timeout_secs)
    → stream body with max_response_bytes cap → classify status → parse JSON
 ```
@@ -54,14 +58,11 @@ attempt = one charged request = one `provider_logs` row.
 
 - **Quota** (`QuotaTracker`): a local estimate shared by all campaigns of the
   active provider. Units are reserved once the rate limiter admits the request
-  and before it is sent (failed requests also cost quota). The provider is the
-  source of truth: a `quotaExceeded`/`dailyLimitExceeded` response marks the
-  day exhausted regardless of the estimate. Usage for the current quota day is
-  restored from `provider_logs` on startup **and when the provider is switched**
-  (mock and real usage are tracked separately). Requests cancelled mid-flight
-  by pause/stop/shutdown are logged as charged (`error_code = 'cancelled'`),
-  because the API may already have counted them; the log therefore errs on the
-  high side and always matches the campaign's `quota_units_used`.
+  and before it is sent. A quota rejection from Google blocks the relevant
+  bucket for the session or until the quota day rolls over. Usage is an
+  estimate seeded from completed campaign request logs. Legacy API search
+  log entries count as one call each. Google may also count in-flight
+  cancellations, connection probes or work done by other apps in the project.
 - **Quota day**: YouTube resets at midnight Pacific Time. The app uses a fixed
   UTC-8 offset (ignores DST), so during daylight saving time it considers the
   reset one hour later than it really happens — never earlier.
@@ -70,10 +71,7 @@ attempt = one charged request = one `provider_logs` row.
   timeouts, 5xx and `rateLimitExceeded` fail the job attempt; it is retried up
   to `retry_attempts` times with exponential backoff and jitter (5 s base,
   10 min cap), never earlier than `Retry-After` (capped at 1 h). Attempts and
-  backoff survive restarts. An earlier design also retried inside the provider,
-  which multiplied to (retries + 1)² requests per job (16 by default, i.e. up
-  to 1 600 units for one search page) and made the logged quota lower than the
-  real spend.
+  backoff survive restarts.
 - **Circuit breaker**: 5 consecutive failures open the circuit for 60 s, then one
   trial request is allowed (half-open). Quota and credential errors do not count
   as failures. Admission is an RAII `Attempt`: if a trial request is cancelled
@@ -90,7 +88,7 @@ attempt = one charged request = one `provider_logs` row.
 | 403 `quotaExceeded` / `dailyLimitExceeded` | `QuotaExhausted` | job returns to queue *without* consuming an attempt; campaign → `QUOTA_EXHAUSTED` (state persisted) |
 | 403 `rateLimitExceeded` / `userRateLimitExceeded`, 429 | `RateLimited` | job retried after max(backoff, `Retry-After`) |
 | 400 `keyInvalid`, 401, 403 `keyExpired` | `InvalidCredentials` | campaign → `FAILED` with a clear message |
-| (no key stored) | `NotConfigured` | campaign → `FAILED`: "Provider not configured" |
+| (no key stored) | `NotConfigured` | start is rejected before queuing jobs |
 | circuit open | `CircuitOpen` | job released back to the queue without consuming an attempt |
 | 400 other | `BadRequest` | job fails (no retry) |
 | 404 / empty `items` | — | ids recorded as unavailable |

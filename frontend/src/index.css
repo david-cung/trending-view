@@ -3,14 +3,27 @@
 @theme {
   /* Local/system stack only — CSP blocks remote webfonts in the packaged app. */
   --font-sans: 'Segoe UI', 'SF Pro Text', ui-sans-serif, system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --color-navy-950: #070b14;
-  --color-navy-900: #0b1220;
-  --color-navy-850: #0f172a;
-  --color-navy-800: #152033;
-  --color-navy-700: #1e2a3d;
+  --color-navy-950: #0b101a;
+  --color-navy-900: #101623;
+  --color-navy-850: #141c2b;
+  --color-navy-800: #1a2436;
+  --color-navy-700: #253145;
   --color-accent: #ef4444;
   --color-live: #22c55e;
   --row-h: 44px;
+}
+
+@layer components {
+  .workspace-surface {
+    background: radial-gradient(ellipse 55% 320px at 16% 0%, #1b2038 0%, transparent 100%), var(--color-navy-950);
+  }
+
+  .niche-picker {
+    position: fixed;
+    inset: 3.75rem 1rem auto auto;
+    width: min(19rem, calc(100vw - 2rem));
+    max-height: calc(100vh - 5rem);
+  }
 }
 
 @layer base {

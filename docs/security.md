@@ -95,9 +95,9 @@ operators cannot be injected.
 
 ## Data minimisation and policy
 
-- Only the official YouTube Data API v3 is used, within the user's quota. Quota
-  exhaustion pauses campaigns (`QUOTA_EXHAUSTED`) — there is no key rotation,
-  proxying, scraping or retry-until-success.
+- The official YouTube Data API provider uses separate search and metadata quota
+  budgets. Quota exhaustion pauses campaigns (`QUOTA_EXHAUSTED`). The yt-dlp
+  process runs a metadata-only extraction with timeouts and concurrency limits.
 - Stale API data can be purged (retention window, default 30 days, in line with
   the YouTube API Services Developer Policies).
 - Thumbnails and avatars are loaded directly from YouTube's image CDNs, which

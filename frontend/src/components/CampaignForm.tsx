@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/ipc'
 import { useT, nicheName, type MessageKey } from '@/lib/i18n'
-import { useNiches } from '@/lib/queries'
+import { useAppInfo, useNiches } from '@/lib/queries'
 import { LANGUAGES, REGIONS, maxSearchQuota, parseKeywords } from '@/lib/campaign'
 import { integer, parseOptionalInt } from '@/lib/format'
 import type { CampaignConfig, ContentFilter, KeywordStrategy, SearchKind } from '@/lib/types'
@@ -31,9 +31,11 @@ const REGION_LABELS: Record<string, string> = {
 
 export function RegionSelect({ config, onChange }: Props) {
   const { t } = useT()
+  const provider = useAppInfo().data?.provider
+  const dictionaryOnly = provider?.kind === 'yt_dlp' && !provider.capabilities.supports_region_filter
   return (
-    <Field label={t('dash.country')} hint={t('dash.countryHint')}>
-      <Select value={config.region_code ?? ''} onChange={(e) => onChange({ ...config, region_code: e.target.value || null })} aria-label={t('dash.country')}>
+    <Field label={t(dictionaryOnly ? 'dash.keywordCountry' : 'dash.country')} hint={t(dictionaryOnly ? 'dash.keywordCountryHint' : 'dash.countryHint')}>
+      <Select value={config.region_code ?? ''} onChange={(e) => onChange({ ...config, region_code: e.target.value || null })} aria-label={t(dictionaryOnly ? 'dash.keywordCountry' : 'dash.country')}>
         <option value="">{t('common.any')}</option>
         {REGIONS.map((r) => (
           <option key={r} value={r}>
@@ -97,6 +99,8 @@ export function AdvancedCampaignFields({
   showNiche = true,
 }: Props & { keywordText: string; onKeywordText: (s: string) => void; showKeywords?: boolean; showNiche?: boolean }) {
   const { t } = useT()
+  const provider = useAppInfo().data?.provider
+  const dictionaryOnly = provider?.kind === 'yt_dlp' && !provider.capabilities.supports_language_filter
   const set = <K extends keyof CampaignConfig>(k: K, v: CampaignConfig[K]) => onChange({ ...config, [k]: v })
   const toggleKind = (k: SearchKind) => {
     const has = config.search_kinds.includes(k)
@@ -134,7 +138,7 @@ export function AdvancedCampaignFields({
             ))}
           </Select>
         </Field>
-        <Field label={t('dash.language')}>
+        <Field label={t(dictionaryOnly ? 'dash.keywordLanguage' : 'dash.language')} hint={dictionaryOnly ? t('dash.keywordLanguageHint') : undefined}>
           <Select value={config.language ?? ''} onChange={(e) => set('language', e.target.value || null)}>
             <option value="">{t('common.any')}</option>
             {LANGUAGES.map((l) => (
@@ -205,9 +209,9 @@ export function AdvancedCampaignFields({
           <span className="font-semibold uppercase tracking-wider">
             {t('campaign.preview')} ({kwCount})
           </span>
-          <span>
-            {t('campaign.quotaEstimate')}: ≤ {integer(maxSearchQuota(kwCount, config))} {t('campaign.units')}
-          </span>
+          {provider?.kind === 'youtube_data_api' && (
+            <span>{t('campaign.quotaEstimate')}: ≤ {integer(maxSearchQuota(kwCount, config))} {t('campaign.searchCalls')}</span>
+          )}
         </div>
         <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
           {preview.isError && <span className="text-xs text-rose-300">{String((preview.error as Error).message)}</span>}

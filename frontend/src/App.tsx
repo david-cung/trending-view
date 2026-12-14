@@ -4,7 +4,7 @@ import { hasDesktopRuntime } from '@/lib/ipc'
 import { errorMessage, useAppInfo, useEngineEvents } from '@/lib/queries'
 import { useT } from '@/lib/i18n'
 import { useUi } from '@/store/ui'
-import { ExportTray, NicheSidebar, Toasts, TopBar } from '@/components/Layout'
+import { ExportTray, MainNav, Toasts, TopBar } from '@/components/Layout'
 import { ChannelDrawer } from '@/components/ChannelDrawer'
 import { Dashboard } from '@/screens/Dashboard'
 import { NicheExplorer } from '@/screens/NicheExplorer'
@@ -40,11 +40,13 @@ function Shell() {
     )
   }
 
+  const hasNiches = WITH_NICHE_SIDEBAR.has(screen)
+
   return (
     <div className="flex h-screen flex-col overflow-hidden">
-      <TopBar />
+      <TopBar hasNiches={hasNiches} />
       <div className="flex min-h-0 flex-1">
-        {WITH_NICHE_SIDEBAR.has(screen) && <NicheSidebar />}
+        <MainNav />
         <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
           {screen === 'dashboard' && <Dashboard />}
           {screen === 'niches' && <NicheExplorer />}

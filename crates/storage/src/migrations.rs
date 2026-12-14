@@ -42,6 +42,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "ytdlp_retention_indexes",
         include_str!("../../../migrations/0008_ytdlp_retention_indexes.sql"),
     ),
+    (
+        9,
+        "analysis_sources",
+        include_str!("../../../migrations/0009_analysis_sources.sql"),
+    ),
 ];
 
 pub fn latest_version() -> i64 {

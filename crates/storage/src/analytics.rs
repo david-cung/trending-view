@@ -147,6 +147,22 @@ pub struct Bucket {
 /// when the result is a sample.
 pub const DIST_SAMPLE: i64 = 50_000;
 
+/// Reports run on a single eligible source, including an explicit benchmark scope.
+#[derive(Clone, Copy)]
+pub enum AnalysisSource {
+    Extracted,
+    Synthetic,
+}
+
+impl AnalysisSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Extracted => "yt_dlp",
+            Self::Synthetic => "synthetic",
+        }
+    }
+}
+
 /// A chart result together with how much of the data it covers.
 #[derive(Debug, Clone, Serialize)]
 pub struct Sampled<T> {
@@ -158,33 +174,39 @@ pub struct Sampled<T> {
 }
 
 /// Channel sample CTE (`s(id)`) plus its argument and population.
-fn channel_sample(conn: &Connection, niche: Option<&str>) -> Result<(String, Vec<Value>, i64)> {
+fn channel_sample(
+    conn: &Connection,
+    niche: Option<&str>,
+    source: AnalysisSource,
+) -> Result<(String, Vec<Value>, i64)> {
+    let source = source.as_str();
     Ok(match niche {
         Some(slug) => {
             let population: i64 = conn
                 .prepare_cached(
                     "SELECT COALESCE((SELECT rc.n FROM row_counts rc JOIN niches n
-                        ON rc.name = 'niche:' || n.id WHERE n.slug = ?1), 0)",
+                        ON rc.name = 'niche-source:' || n.id || ':' || ?2 WHERE n.slug = ?1), 0)",
                 )?
-                .query_row([slug], |r| r.get(0))?;
+                .query_row([slug, source], |r| r.get(0))?;
             (
-                "s(id) AS (SELECT cn.channel_id FROM channel_niches cn
-                    WHERE cn.niche_id = (SELECT id FROM niches WHERE slug = ?)
+                "s(id) AS (SELECT cn.channel_id FROM channel_niches cn JOIN channels c ON c.id = cn.channel_id
+                    WHERE cn.niche_id = (SELECT id FROM niches WHERE slug = ?) AND c.source = ?
                     ORDER BY cn.channel_id DESC LIMIT ?)"
                     .into(),
-                vec![Value::Text(slug.into()), Value::Integer(DIST_SAMPLE)],
+                vec![slug.to_string().into(), source.to_string().into(), DIST_SAMPLE.into()],
                 population,
             )
         }
         None => {
             let population: i64 = conn
                 .prepare_cached(
-                    "SELECT COALESCE(SUM(n), 0) FROM row_counts WHERE name GLOB 'channels:*'",
+                    "SELECT COALESCE((SELECT n FROM row_counts WHERE name = 'channels:' || ?1), 0)",
                 )?
-                .query_row([], |r| r.get(0))?;
+                .query_row([source], |r| r.get(0))?;
             (
-                "s(id) AS (SELECT id FROM channels ORDER BY id DESC LIMIT ?)".into(),
-                vec![Value::Integer(DIST_SAMPLE)],
+                "s(id) AS (SELECT id FROM channels WHERE source = ? ORDER BY id DESC LIMIT ?)"
+                    .into(),
+                vec![source.to_string().into(), DIST_SAMPLE.into()],
                 population,
             )
         }
@@ -195,12 +217,14 @@ pub fn country_distribution(
     conn: &Connection,
     niche: Option<&str>,
     limit: u32,
+    source: AnalysisSource,
 ) -> Result<Sampled<Bucket>> {
     distribution(
         conn,
         "COALESCE(c.declared_country, 'unknown')",
         niche,
         limit,
+        source,
     )
 }
 
@@ -208,12 +232,14 @@ pub fn language_distribution(
     conn: &Connection,
     niche: Option<&str>,
     limit: u32,
+    source: AnalysisSource,
 ) -> Result<Sampled<Bucket>> {
     distribution(
         conn,
         "COALESCE(c.default_language, 'unknown')",
         niche,
         limit,
+        source,
     )
 }
 
@@ -222,8 +248,9 @@ fn distribution(
     expr: &str,
     niche: Option<&str>,
     limit: u32,
+    source: AnalysisSource,
 ) -> Result<Sampled<Bucket>> {
-    let (cte, mut args, population) = channel_sample(conn, niche)?;
+    let (cte, mut args, population) = channel_sample(conn, niche, source)?;
     let sql = format!(
         "WITH {cte} SELECT {expr} AS k, COUNT(*) FROM s JOIN channels c ON c.id = s.id
          WHERE c.hidden = 0 GROUP BY k ORDER BY 2 DESC LIMIT ?"
@@ -254,14 +281,14 @@ pub struct NicheStat {
 }
 
 /// Channels per niche from the trigger-maintained counters (migration 0005).
-pub fn niche_distribution(conn: &Connection) -> Result<Vec<NicheStat>> {
+pub fn niche_distribution(conn: &Connection, source: AnalysisSource) -> Result<Vec<NicheStat>> {
     let mut stmt = conn.prepare_cached(
         "SELECT n.slug, n.name, n.name_vi, n.color,
-            COALESCE((SELECT rc.n FROM row_counts rc WHERE rc.name = 'niche:' || n.id), 0) AS channels
+            COALESCE((SELECT rc.n FROM row_counts rc WHERE rc.name = 'niche-source:' || n.id || ':' || ?1), 0) AS channels
          FROM niches n
          ORDER BY channels DESC, n.sort_order",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([source.as_str()], |r| {
         Ok(NicheStat {
             slug: r.get(0)?,
             name: r.get(1)?,
@@ -297,21 +324,28 @@ pub struct NicheInsight {
 
 pub const INSIGHT_SAMPLE: i64 = 5000;
 
-pub fn niche_insight(conn: &Connection, slug: &str, now: i64) -> Result<NicheInsight> {
+pub fn niche_insight(
+    conn: &Connection,
+    slug: &str,
+    now: i64,
+    source: AnalysisSource,
+) -> Result<NicheInsight> {
     let niche_filter = "c.id IN (SELECT channel_id FROM channel_niches cn JOIN niches n ON n.id = cn.niche_id WHERE n.slug = ?1)";
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT c.subscriber_count, c.top_video_views FROM channels c
-         WHERE c.hidden = 0 AND {niche_filter} LIMIT ?2"
+        "SELECT c.subscriber_count, tv.view_count FROM channels c
+         LEFT JOIN videos tv ON tv.id = c.top_video_id AND tv.source = ?3 AND tv.hidden = 0
+         WHERE c.hidden = 0 AND c.source = ?3 AND {niche_filter} ORDER BY c.id DESC LIMIT ?2"
     ))?;
     let channels: Vec<(Option<i64>, Option<i64>)> = stmt
-        .query_map(params![slug, INSIGHT_SAMPLE], |r| {
+        .query_map(params![slug, INSIGHT_SAMPLE, source.as_str()], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT v.view_count, v.like_count, v.comment_count, c.subscriber_count, v.published_at
          FROM videos v JOIN channels c ON c.id = v.channel_id
-         WHERE v.last_refreshed_at IS NOT NULL AND v.hidden = 0 AND {niche_filter}
+         WHERE v.last_refreshed_at IS NOT NULL AND v.hidden = 0 AND c.hidden = 0
+            AND v.source = ?3 AND c.source = ?3 AND {niche_filter}
          ORDER BY v.id DESC LIMIT ?2"
     ))?;
     // (views, likes, comments, channel subscribers, published_at)
@@ -323,7 +357,7 @@ pub fn niche_insight(conn: &Connection, slug: &str, now: i64) -> Result<NicheIns
         Option<i64>,
     );
     let videos: Vec<VideoSample> = stmt
-        .query_map(params![slug, INSIGHT_SAMPLE], |r| {
+        .query_map(params![slug, INSIGHT_SAMPLE, source.as_str()], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -402,6 +436,7 @@ pub fn top_videos(
     niche: Option<String>,
     campaign_id: Option<i64>,
     limit: u32,
+    source: AnalysisSource,
 ) -> Result<Vec<VideoRow>> {
     let sort = match metric {
         TopMetric::Views => VideoSort::Views,
@@ -416,6 +451,8 @@ pub fn top_videos(
             campaign_id,
             sort,
             details_only: true,
+            source: Some(source.as_str().into()),
+            match_channel_source: true,
             limit: limit.min(100),
             ..Default::default()
         },
@@ -428,11 +465,13 @@ pub fn top_channels(
     by_views: bool,
     niche: Option<String>,
     limit: u32,
+    source: AnalysisSource,
 ) -> Result<Vec<crate::query::ChannelRow>> {
     Ok(query_channels(
         conn,
         &ChannelQuery {
             niche_slug: niche,
+            source: Some(source.as_str().into()),
             sort: if by_views {
                 ChannelSort::Views
             } else {
@@ -452,17 +491,22 @@ pub fn small_channel_hits(
     min_views: i64,
     niche: Option<&str>,
     limit: u32,
+    source: AnalysisSource,
 ) -> Result<Vec<VideoRow>> {
     // Walks idx_channels_top_ratio in descending order and stops after `limit`
     // matches; one entry per channel (its most-viewed known video).
     let mut sql = String::from(
         "SELECT v.id FROM channels c JOIN videos v ON v.id = c.top_video_id
          WHERE c.top_video_views >= ?1 AND c.subscriber_count <= ?2 AND c.subscriber_count > 0
-           AND v.hidden = 0 AND c.hidden = 0",
+           AND v.hidden = 0 AND c.hidden = 0 AND v.source = ?3 AND c.source = ?3",
     );
-    let mut args = vec![Value::Integer(min_views), Value::Integer(max_subscribers)];
+    let mut args = vec![
+        min_views.into(),
+        max_subscribers.into(),
+        source.as_str().to_string().into(),
+    ];
     if let Some(slug) = niche {
-        sql.push_str(" AND c.id IN (SELECT channel_id FROM channel_niches cn JOIN niches n ON n.id = cn.niche_id WHERE n.slug = ?3)");
+        sql.push_str(" AND c.id IN (SELECT channel_id FROM channel_niches cn JOIN niches n ON n.id = cn.niche_id WHERE n.slug = ?4)");
         args.push(Value::Text(slug.into()));
     }
     sql.push_str(&format!(
@@ -509,23 +553,26 @@ pub fn publication_frequency(
     channel_id: Option<i64>,
     weeks: u32,
     now: i64,
+    source: AnalysisSource,
 ) -> Result<Sampled<TimeBucket>> {
     let since = now - i64::from(weeks.clamp(1, 520)) * 7 * 86_400;
     let select =
         "SELECT strftime('%Y-W%W', v.published_at, 'unixepoch') AS p, COUNT(*), SUM(v.view_count)";
     let (sql, mut args, sample_size, population) = match channel_id {
         Some(id) => (
-            format!("{select} FROM videos v WHERE v.channel_id = ? AND v.published_at >= ?"),
+            format!("{select} FROM videos v JOIN channels c ON c.id = v.channel_id
+                     WHERE v.channel_id = ? AND v.published_at >= ? AND c.source = v.source AND c.hidden = 0"),
             vec![Value::Integer(id)],
             1,
             1,
         ),
         None => {
-            let (cte, args, population) = channel_sample(conn, niche)?;
+            let (cte, args, population) = channel_sample(conn, niche, source)?;
             (
                 format!(
-                    "WITH {cte} {select} FROM s JOIN videos v ON v.channel_id = s.id
-                     WHERE v.published_at >= ?"
+                    "WITH {cte} {select} FROM s JOIN channels c ON c.id = s.id
+                     JOIN videos v ON v.channel_id = s.id
+                     WHERE v.published_at >= ? AND c.hidden = 0"
                 ),
                 args,
                 population.min(DIST_SAMPLE),
@@ -534,7 +581,8 @@ pub fn publication_frequency(
         }
     };
     args.push(Value::Integer(since));
-    let sql = format!("{sql} GROUP BY p ORDER BY p");
+    args.push(source.as_str().to_string().into());
+    let sql = format!("{sql} AND v.source = ? AND v.hidden = 0 GROUP BY p ORDER BY p");
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(params_from_iter(args), |r| {
         Ok(TimeBucket {
@@ -556,8 +604,12 @@ pub struct SubscriberBand {
     pub channels: i64,
 }
 
-pub fn subscriber_bands(conn: &Connection, niche: Option<&str>) -> Result<Sampled<SubscriberBand>> {
-    let (cte, args, population) = channel_sample(conn, niche)?;
+pub fn subscriber_bands(
+    conn: &Connection,
+    niche: Option<&str>,
+    source: AnalysisSource,
+) -> Result<Sampled<SubscriberBand>> {
+    let (cte, args, population) = channel_sample(conn, niche, source)?;
     let sql = format!(
         "WITH {cte} SELECT CASE
             WHEN c.subscriber_count IS NULL THEN 'unknown'

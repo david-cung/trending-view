@@ -3,12 +3,36 @@
 Last verified: 2026-12-01 on macOS 26.7.3 (Apple M1 Pro). "Verified" means
 covered by automated tests or exercised in the built app as noted.
 
+## Collection and data controls update
+
+- The dashboard explains missing provider configuration before starting. The
+  connection check requests actual video metadata. yt-dlp uses campaign region
+  and language to select dictionary terms.
+- Google API search and metadata budgets now have separate counters. Both are
+  local estimates and the Google Cloud project remains authoritative.
+- Market reports and niche insights use the yt-dlp sample. Migration 0009 adds
+  source-specific counts and ranking indexes. Settings can remove Mock records
+  and campaigns while retaining benchmark data.
+- The engine expires API metadata at startup and periodically in bounded batches.
+  An expired channel linked to retained videos keeps an ID-only placeholder.
+  API history and derived metrics are unavailable.
+
+Verification on Windows: the frontend lint, typecheck, 14 unit tests and
+production build passed. The Chromium tests passed using the fake IPC backend.
+The yt-dlp probe returned a public YouTube video ID on Windows.
+All 99 workspace Rust tests passed on Ubuntu 24.04 under WSL, including the
+Tauri command tests. The workspace Clippy and rustfmt checks passed. The
+Tauri debug build opened a temporary SQLite database with all nine migrations
+applied. The WSL WebView could not initialize EGL.
+Setups with an official key and native macOS or Windows bundles still need
+live verification.
+
 ## Done
 
 | Area | Status | Evidence |
 | --- | --- | --- |
-| Workspace: domain, providers, storage, engine, export, Tauri app | done | `cargo test --workspace` (91 tests), clippy `-D warnings` clean, rustfmt clean |
-| SQLite WAL, single writer with group commit, read pool, 7 migrations | done | `crates/storage/src/db.rs` tests, `tests/storage.rs` |
+| Workspace: domain, providers, storage, engine, export, Tauri app | done | `cargo test --workspace` (99 tests), Clippy `-D warnings` and rustfmt clean |
+| SQLite WAL, single writer with group commit, read pool, 9 migrations | done | `crates/storage/src/db.rs` tests, `tests/storage.rs` |
 | Keyset pagination on every sortable list, index usage asserted | done | `sorted_pages_use_indexes`, `small_channel_hits_walk_the_ratio_index` |
 | FTS5 search (channels, videos), injection-safe, adaptive plan | done | `search_plans_agree_with_brute_force` |
 | Exact dashboard/niche counters at any scale | done | `overview_counters_match_table_counts`, `synthetic_niche_assignment_is_idempotent` |
@@ -27,7 +51,7 @@ covered by automated tests or exercised in the built app as noted.
 | Screens: Dashboard, Niche Explorer, Channel Explorer, Video Explorer, Campaign Manager, Market Analysis, Watchlist, System Monitor, Settings | done | Playwright e2e (Chromium) visits all screens |
 | English / Vietnamese UI | done | typed dictionaries; e2e switches to Vietnamese |
 | Frontend lint, typecheck, unit tests, build | done | `npm --prefix frontend run check` (14 Vitest tests) |
-| E2E tests | done (Chromium) | 8 Playwright tests against a labelled fake IPC layer, including booting under the configured prototype hardening |
+| E2E tests | done (Chromium) | 11 Playwright tests against a labelled fake IPC layer, including keyboard access to niche filters and the minimum desktop window size |
 | Release bundle | done (macOS) | `npx tauri build --bundles app` → 19.6 MiB `.app`; launches, migrates an existing database through the current schema, UI loads and calls IPC (verified from logs), also against the 10M-row database |
 | Benchmarks 100k / 1M / 10M | done | `performance.md` |
 

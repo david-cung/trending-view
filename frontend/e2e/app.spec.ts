@@ -19,7 +19,10 @@ test('dashboard shows mock provider and virtualized results', async ({ page }) =
 })
 
 test('starting a campaign creates it, starts it and shows live progress', async ({ page }) => {
+  await page.getByRole('button', { name: 'Niche categories' }).click()
   await page.getByTestId('niche-sidebar').getByRole('button', { name: /Gaming/ }).click()
+  await expect(page.getByTestId('niche-sidebar')).toBeHidden()
+  await expect(page.getByText('Collecting for Gaming')).toBeVisible()
   await page.getByTestId('start-campaign').click()
   await expect(page.getByTestId('progress-panel')).toContainText('Running')
   await expect(page.getByTestId('progress-panel')).toContainText('42 / 100')
@@ -30,6 +33,42 @@ test('starting a campaign creates it, starts it and shows live progress', async 
   expect((create.args.config as { niche_slug: string }).niche_slug).toBe('gaming')
   await page.getByRole('button', { name: 'Pause' }).click()
   await expect.poll(async () => (await fakeCalls(page)).some((c) => c.cmd === 'pause_campaign')).toBe(true)
+  await page.getByRole('combobox', { name: 'Campaign', exact: true }).selectOption('')
+  await expect(page.getByTestId('progress-panel')).toBeHidden()
+  await expect(page.getByRole('combobox', { name: 'Campaign', exact: true })).toHaveValue('')
+
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Campaigns' }).click()
+  const campaign = page.getByRole('button', { name: /gaming · US/ })
+  await campaign.click()
+  await expect(campaign).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('heading', { name: 'gaming · US' })).toBeVisible()
+  await page.getByText('Campaign configuration', { exact: true }).click()
+  await expect(page.locator('pre')).toContainText('"niche_slug": "gaming"')
+})
+
+test('dashboard keeps table controls and advanced settings reachable at the minimum desktop size', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 680 })
+  const nichePicker = page.getByRole('button', { name: 'Niche categories' })
+  await nichePicker.click()
+  const nicheSearch = page.getByRole('textbox', { name: 'Search niches…' })
+  await expect(nicheSearch).toBeFocused()
+  await nicheSearch.fill('no matching niche')
+  await expect(page.getByText('No matching niches.')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(nichePicker).toBeFocused()
+
+  const advanced = page.getByRole('button', { name: 'Filters & limits' })
+  await advanced.click()
+  await expect(advanced).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByRole('heading', { name: 'Channel results' })).toBeAttached()
+  await page.getByRole('heading', { name: 'Channel results' }).scrollIntoViewIfNeeded()
+  await expect(page.getByRole('heading', { name: 'Channel results' })).toBeInViewport()
+
+  const table = page.getByTestId('channel-table')
+  await expect.poll(() => table.evaluate((el) => el.scrollWidth > el.clientWidth && el.clientHeight > 0)).toBe(true)
+  const watch = table.locator('[data-index="0"]').getByTitle('Add to watchlist')
+  await watch.scrollIntoViewIfNeeded()
+  await expect(watch).toBeInViewport()
 })
 
 test('scrolling loads the next page with a cursor', async ({ page }) => {
@@ -58,7 +97,7 @@ test('all screens render and Vietnamese localization applies', async ({ page }) 
   }
   await page.getByTestId('language-select').selectOption('vi')
   await page.getByTestId('save-settings').click()
-  await expect(page.getByRole('navigation', { name: 'Main' })).toContainText('Tổng quan')
+  await expect(page.getByRole('navigation', { name: 'Điều hướng chính' })).toContainText('Tổng quan')
 })
 
 test('market charts state when they are computed from a sample', async ({ page }) => {

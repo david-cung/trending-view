@@ -32,7 +32,7 @@ impl YtDlpProvider {
             // Full video extract / flat search regularly exceeds 60–90s under load.
             timeout: cfg.request_timeout.max(std::time::Duration::from_secs(180)),
             max_stdout_bytes: cfg.max_response_bytes,
-            max_processes: cfg.max_extractor_processes.max(1).min(4) as usize,
+            max_processes: cfg.max_extractor_processes.clamp(1, 4) as usize,
         };
         Ok(YtDlpProvider {
             runner: ProcessRunner::new(binary, limits)?,
@@ -487,13 +487,38 @@ impl YoutubeProvider for YtDlpProvider {
 
     async fn check_connection(&self) -> Result<(), ProviderError> {
         self.admit()?;
-        let out = self.runner.run_bytes(&["--version"]).await?;
-        if out.is_empty() {
-            return Err(ProviderError::ExtractorUnavailable(
-                "yt-dlp --version returned empty output".into(),
-            ));
+        let out = self
+            .runner
+            .run_bytes(&[
+                "--skip-download",
+                "--no-warnings",
+                "--flat-playlist",
+                "-J",
+                "--socket-timeout",
+                "15",
+                "ytsearch1:NASA",
+            ])
+            .await?;
+        let result: Value = serde_json::from_slice(&out)
+            .map_err(|_| ProviderError::Malformed("YouTube check returned invalid JSON".into()))?;
+        let has_video = result
+            .get("entries")
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(ynh_domain::is_valid_video_id)
+                })
+            });
+        if has_video {
+            Ok(())
+        } else {
+            Err(ProviderError::Malformed(
+                "YouTube check returned no video".into(),
+            ))
         }
-        Ok(())
     }
 }
 

@@ -18,6 +18,7 @@ fn config(server: &MockServer, quota: u64) -> ProviderConfig {
         max_response_bytes: 1024 * 1024,
         requests_per_second: 50,
         quota: Arc::new(QuotaTracker::new(quota, 0)),
+        search_quota: Arc::new(QuotaTracker::new(100, 0)),
         extractor_binary: None,
         max_extractor_processes: 2,
     }
@@ -91,7 +92,8 @@ async fn search_pagination_and_normalization() {
     let page2 = p.search_videos(&req).await.unwrap();
     assert_eq!(page2.items[0].youtube_id, "bbbbbbbbbbb");
     assert_eq!(page2.next_page_token, None);
-    assert_eq!(p.quota_status().used_units, 200);
+    assert_eq!(p.quota_status().used_units, 0);
+    assert_eq!(p.quota_status().search.unwrap().used_calls, 2);
 }
 
 #[tokio::test]
@@ -121,14 +123,23 @@ async fn quota_exceeded_is_reported_and_sticky() {
 }
 
 #[tokio::test]
-async fn local_quota_budget_prevents_requests() {
+async fn local_search_quota_blocks_search_but_allows_metadata() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
+        .and(path("/search"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": []})))
         .expect(0)
         .mount(&server)
         .await;
-    let p = provider(&server, 50);
+    Mock::given(method("GET"))
+        .and(path("/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": []})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut cfg = config(&server, 50);
+    cfg.search_quota = Arc::new(QuotaTracker::new(1, 1));
+    let p = YoutubeDataApiProvider::new(cfg).unwrap();
     let req = SearchRequest {
         query: "x".into(),
         max_results: 5,
@@ -138,6 +149,8 @@ async fn local_quota_budget_prevents_requests() {
         p.search_videos(&req).await,
         Err(ProviderError::QuotaExhausted)
     );
+    p.get_channels(&[CH1.into()]).await.unwrap();
+    assert_eq!(p.quota_status().used_units, 1);
 }
 
 #[tokio::test]
@@ -227,7 +240,7 @@ async fn request_timeout_applies_per_request() {
 async fn invalid_key_and_size_limit() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/i18nLanguages"))
+        .and(path("/videos"))
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({
             "error": {"code": 400, "message": "API key not valid. Please pass a valid API key.",
                       "errors": [{"reason": "badRequest"}]}
@@ -250,6 +263,36 @@ async fn invalid_key_and_size_limit() {
     ));
 }
 
+#[tokio::test]
+async fn connection_check_requires_video_data_and_uses_the_metadata_bucket() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/videos"))
+        .and(query_param("id", "jNQXAC9IVRw"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": []})))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/videos"))
+        .and(query_param("id", "jNQXAC9IVRw"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"items": [{"id": "jNQXAC9IVRw"}]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider(&server, 10);
+    assert!(matches!(
+        provider.check_connection().await,
+        Err(ProviderError::Malformed(_))
+    ));
+    provider.check_connection().await.unwrap();
+    let quota = provider.quota_status();
+    assert_eq!(quota.used_units, 2);
+    assert_eq!(quota.search.unwrap().used_calls, 0);
+}
+
 #[test]
 fn missing_key_is_not_configured() {
     let err = YoutubeDataApiProvider::new(ProviderConfig {
@@ -260,6 +303,7 @@ fn missing_key_is_not_configured() {
         max_response_bytes: 1024,
         requests_per_second: 1,
         quota: Arc::new(QuotaTracker::new(1, 0)),
+        search_quota: Arc::new(QuotaTracker::new(100, 0)),
         extractor_binary: None,
         max_extractor_processes: 1,
     })

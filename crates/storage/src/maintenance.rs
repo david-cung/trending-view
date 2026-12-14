@@ -113,8 +113,20 @@ pub fn recent_provider_logs(
 /// Quota units spent on the given provider since the start of the current quota day.
 pub fn quota_used_today(conn: &Connection, provider: &str) -> Result<i64> {
     Ok(conn.query_row(
-        "SELECT COALESCE(SUM(quota_cost), 0) FROM provider_logs WHERE provider = ?1 AND created_at >= ?2",
+        "SELECT COALESCE(SUM(quota_cost), 0) FROM provider_logs
+         WHERE provider = ?1 AND created_at >= ?2
+           AND (provider <> 'youtube_data_api_v3' OR operation <> 'search')",
         params![provider, quota_day_start(now_ts())],
+        |r| r.get(0),
+    )?)
+}
+
+/// Count logged search calls independent of the cost recorded by older releases.
+pub fn api_search_calls_today(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM provider_logs WHERE provider = 'youtube_data_api_v3'
+         AND created_at >= ?1 AND operation = 'search' AND quota_cost > 0",
+        [quota_day_start(now_ts())],
         |r| r.get(0),
     )?)
 }
@@ -197,6 +209,47 @@ pub const STALE_YTDLP_VIDEOS_WHERE: &str = STALE_YTDLP_CHANNELS_WHERE;
 pub const STALE_CHANNELS_WHERE: &str = STALE_API_CHANNELS_WHERE;
 pub const STALE_VIDEOS_WHERE: &str = STALE_API_VIDEOS_WHERE;
 
+pub const API_EXPIRY_INTERVAL_SECONDS: u64 = 6 * 3600;
+
+/// Expires one bounded batch of public Data API data while preserving fresh video links.
+/// A channel still referenced by a retained video becomes an ID-only stub.
+pub fn expire_api_batch(conn: &Connection, retention_days: u32, now: i64) -> Result<usize> {
+    // Sweep one maintenance interval ahead of the retention deadline.
+    let cutoff =
+        now - i64::from(retention_days.clamp(1, 30)) * 86_400 + API_EXPIRY_INTERVAL_SECONDS as i64;
+    let expired_videos = conn.execute(
+        &format!(
+            "DELETE FROM videos WHERE id IN (
+            SELECT id FROM videos WHERE {STALE_API_VIDEOS_WHERE} LIMIT 500)"
+        ),
+        [cutoff],
+    )?;
+    let orphaned_channels = conn.execute(
+        &format!(
+            "DELETE FROM channels WHERE id IN (
+            SELECT id FROM channels WHERE {STALE_API_CHANNELS_WHERE}
+              AND NOT EXISTS (SELECT 1 FROM videos WHERE channel_id = channels.id)
+            LIMIT 250)"
+        ),
+        [cutoff],
+    )?;
+    let expired_metadata = conn.execute(
+        &format!(
+            "UPDATE channels SET title = youtube_id, handle = NULL, description = NULL,
+            avatar_url = NULL, subscriber_count = NULL, view_count = NULL, video_count = NULL,
+            declared_country = NULL, default_language = NULL, uploads_playlist_id = NULL,
+            published_at = NULL, first_discovered_at = ?2, last_refreshed_at = NULL, flags = 0
+            WHERE id IN (SELECT id FROM channels WHERE {STALE_API_CHANNELS_WHERE}
+                AND EXISTS (SELECT 1 FROM videos v WHERE v.channel_id = channels.id
+                    AND (v.source <> 'youtube_data_api_v3'
+                         OR COALESCE(v.last_refreshed_at, v.first_discovered_at) >= ?1))
+                LIMIT 250)"
+        ),
+        params![cutoff, now],
+    )?;
+    Ok(expired_videos + orphaned_channels + expired_metadata)
+}
+
 /// Counts provider data not refreshed within the retention window.
 pub fn stale_counts(conn: &Connection, retention_days: u32) -> Result<(i64, i64)> {
     let cutoff = now_ts() - i64::from(retention_days) * 86_400;
@@ -238,17 +291,31 @@ pub fn purge_stale(conn: &Connection, retention_days: u32) -> Result<RetentionRe
     })
 }
 
-/// Removes all mock and synthetic records (and the campaigns that used mock data).
-pub fn purge_demo_data(conn: &Connection) -> Result<(usize, usize)> {
+/// Removes mock data and campaigns, with optional removal of benchmark rows.
+pub fn purge_demo_data(conn: &Connection, include_synthetic: bool) -> Result<(usize, usize)> {
     conn.execute("DELETE FROM campaigns WHERE provider = 'mock'", [])?;
-    let v = conn.execute(
-        "DELETE FROM videos WHERE source IN ('mock', 'synthetic')",
-        [],
+    let sources = [
+        "mock",
+        if include_synthetic {
+            "synthetic"
+        } else {
+            "mock"
+        },
+    ];
+    let v = conn.execute("DELETE FROM videos WHERE source IN (?1, ?2)", sources)?;
+    // Keep the channel reference if a video from another source still needs it.
+    conn.execute(
+        "UPDATE channels SET title = youtube_id, handle = NULL, description = NULL,
+            avatar_url = NULL, subscriber_count = NULL, view_count = NULL, video_count = NULL,
+            declared_country = NULL, default_language = NULL, uploads_playlist_id = NULL,
+            published_at = NULL, last_refreshed_at = NULL, flags = 0,
+            (source, first_discovered_at) = (
+                SELECT v.source, v.first_discovered_at FROM videos v
+                WHERE v.channel_id = channels.id ORDER BY v.id LIMIT 1)
+         WHERE source IN (?1, ?2) AND EXISTS (SELECT 1 FROM videos WHERE channel_id = channels.id)",
+        sources,
     )?;
-    let c = conn.execute(
-        "DELETE FROM channels WHERE source IN ('mock', 'synthetic')",
-        [],
-    )?;
+    let c = conn.execute("DELETE FROM channels WHERE source IN (?1, ?2)", sources)?;
     crate::watchlist::prune_orphans(conn)?;
     Ok((c, v))
 }

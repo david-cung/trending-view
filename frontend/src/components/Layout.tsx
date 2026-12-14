@@ -1,14 +1,16 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   Activity,
   Bookmark,
   ChartLine,
+  ChevronDown,
   CirclePlay,
   Layers,
   LayoutDashboard,
   Rocket,
   Search,
   Settings,
+  TrendingUp,
   Users,
   X,
   CircleCheck,
@@ -37,38 +39,106 @@ const NAV: { id: Screen; icon: LucideIcon; label: MessageKey }[] = [
   { id: 'settings', icon: Settings, label: 'nav.settings' },
 ]
 
-export function TopBar() {
+const NICHE_POPOVER_ID = 'niche-picker'
+
+export function TopBar({ hasNiches }: { hasNiches: boolean }) {
+  const { t, lang } = useT()
+  const setScreen = useUi((s) => s.setScreen)
+  const niche = useUi((s) => s.niche)
+  const niches = useNiches()
+  const selected = niches.data?.find((n) => n.slug === niche)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const pickerButton = useRef<HTMLButtonElement>(null)
+  const pickerPanel = useRef<HTMLElement>(null)
+  const showPicker = hasNiches && pickerOpen
+
+  useEffect(() => {
+    if (!showPicker) return
+    const dismissOutside = (event: PointerEvent) => {
+      if (!(event.target instanceof Node)) return
+      if (pickerPanel.current?.contains(event.target) || pickerButton.current?.contains(event.target)) return
+      setPickerOpen(false)
+    }
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setPickerOpen(false)
+      pickerButton.current?.focus()
+    }
+    document.addEventListener('pointerdown', dismissOutside)
+    document.addEventListener('keydown', dismissOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside)
+      document.removeEventListener('keydown', dismissOnEscape)
+    }
+  }, [showPicker])
+
+  return (
+    <header
+      className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-navy-700 bg-navy-900 px-3 sm:px-5"
+      onBlur={(event) => {
+        if (showPicker && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setPickerOpen(false)
+      }}
+    >
+      <button
+        onClick={() => setScreen('dashboard')}
+        className="flex min-w-0 items-center gap-2.5 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-rose-400"
+      >
+        <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-rose-500 text-white shadow-lg shadow-rose-950/60">
+          <TrendingUp className="size-[18px]" aria-hidden="true" />
+        </span>
+        <span className="truncate text-sm font-semibold tracking-tight text-slate-50 sm:text-base">Trending View</span>
+      </button>
+      <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+        {hasNiches && (
+          <Button
+            ref={pickerButton}
+            variant="outline"
+            onClick={() => setPickerOpen((open) => !open)}
+            aria-expanded={showPicker}
+            aria-controls={showPicker ? NICHE_POPOVER_ID : undefined}
+            aria-label={t('sidebar.niches')}
+            className="max-w-44 min-w-0 shrink rounded-lg"
+          >
+            <Layers className="size-4 shrink-0 text-sky-300" aria-hidden="true" />
+            <span className="hidden truncate sm:inline">{selected ? nicheName(lang, selected) : t('sidebar.allNiches')}</span>
+            <ChevronDown className="hidden size-3.5 shrink-0 text-slate-400 sm:block" aria-hidden="true" />
+          </Button>
+        )}
+        <ProviderStatus />
+      </div>
+      {showPicker && (
+        <NicheSidebar panel={pickerPanel} onSelect={() => {
+          setPickerOpen(false)
+          pickerButton.current?.focus()
+        }} />
+      )}
+    </header>
+  )
+}
+
+export function MainNav() {
   const { t } = useT()
   const screen = useUi((s) => s.screen)
   const setScreen = useUi((s) => s.setScreen)
   return (
-    <header className="flex h-11 shrink-0 items-center gap-3 border-b border-[#1e2a3d] bg-[#070b14] px-3">
-      <div className="flex items-center gap-2 pr-2">
-        <div className="flex h-6 w-6 items-center justify-center rounded bg-red-600">
-          <CirclePlay className="h-3.5 w-3.5 text-white" />
-        </div>
-        <span className="text-[13px] font-bold tracking-tight text-slate-100">
-          YT <span className="text-red-500">Intelligence</span>
-        </span>
-      </div>
-      <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto" aria-label="Main">
+    <nav className="flex w-14 shrink-0 flex-col gap-1 overflow-auto border-r border-navy-700 bg-navy-900 px-2 py-3 sm:py-4 xl:w-48 xl:px-3" aria-label={t('nav.main')}>
         {NAV.map((n) => (
           <button
             key={n.id}
             onClick={() => setScreen(n.id)}
             aria-current={screen === n.id ? 'page' : undefined}
+            title={t(n.label)}
             className={cn(
-              'flex h-7 shrink-0 items-center gap-1.5 rounded px-2 text-[12px] font-medium transition-colors',
-              screen === n.id ? 'bg-[#1a2436] text-slate-50' : 'text-slate-400 hover:bg-[#121a2a] hover:text-slate-200',
+              'flex h-10 w-full shrink-0 items-center justify-center gap-2.5 rounded-lg border text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-rose-400 xl:justify-start xl:px-2.5',
+              n.id === 'system' && 'mt-auto',
+              screen === n.id ? 'border-rose-400/20 bg-rose-500/10 text-rose-200' : 'border-transparent text-slate-400 hover:bg-navy-800 hover:text-slate-100',
             )}
           >
-            <n.icon className="h-3.5 w-3.5" />
-            {t(n.label)}
+            <n.icon className="size-[18px] shrink-0" aria-hidden="true" />
+            <span className="sr-only xl:not-sr-only">{t(n.label)}</span>
           </button>
         ))}
-      </nav>
-      <ProviderStatus />
-    </header>
+    </nav>
   )
 }
 
@@ -84,31 +154,37 @@ export function ProviderStatus() {
     : p.configured
       ? 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10'
       : 'text-rose-300 border-rose-500/35 bg-rose-500/10'
-  const label = mock ? t('provider.mock') : p.configured ? t('provider.live') : t('provider.notConfigured')
+  const label = mock ? t('provider.mock')
+    : p.kind === 'yt_dlp' ? t(p.configured ? 'source.yt_dlp' : 'provider.extractorMissingShort')
+    : t(p.configured ? 'provider.live' : 'provider.notConfigured')
   return (
     <button
       onClick={() => setScreen('settings')}
       title={mock ? t('provider.mockHint') : p.capabilities.policy_note}
-      className={cn('flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium', tone)}
+      className={cn('flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400', tone)}
       data-testid="provider-status"
     >
-      <span className={cn('h-1.5 w-1.5 rounded-full', mock ? 'bg-amber-400' : p.configured ? 'bg-emerald-400' : 'bg-rose-400')} />
-      {label}
-      {!mock && (
-        <span className="text-slate-400">
-          · {integer(p.quota.used_units)}/{integer(p.quota.daily_limit)}
+      <span className={cn('size-1.5 shrink-0 rounded-full', mock ? 'bg-amber-400' : p.configured ? 'bg-emerald-400' : 'bg-rose-400')} />
+      <span className="truncate">{label}</span>
+      {!mock && p.configured && (
+        <span className="hidden shrink-0 text-slate-300 lg:inline">
+          {p.quota.search
+            ? `· ${t('provider.searchQuota')} ${integer(p.quota.search.used_calls)}/${integer(p.quota.search.daily_limit)}`
+            : `· ${integer(p.quota.used_units)}/${integer(p.quota.daily_limit)}`}
         </span>
       )}
     </button>
   )
 }
 
-export function NicheSidebar() {
+function NicheSidebar({ panel, onSelect }: { panel: RefObject<HTMLElement | null>; onSelect: () => void }) {
   const { t, lang } = useT()
   const niches = useNiches()
   const niche = useUi((s) => s.niche)
   const setNiche = useUi((s) => s.setNiche)
+  const searchInput = useRef<HTMLInputElement>(null)
   const [filter, setFilter] = useState('')
+  useEffect(() => { searchInput.current?.focus() }, [])
   const q = filter.trim().toLowerCase()
   const roots = (niches.data ?? []).filter((n) => !n.parent_slug)
   const children = (slug: string) => (niches.data ?? []).filter((n) => n.parent_slug === slug)
@@ -122,9 +198,13 @@ export function NicheSidebar() {
     return (
       <button
         key={slug ?? 'all'}
-        onClick={() => setNiche(slug)}
+        onClick={() => {
+          setNiche(slug)
+          onSelect()
+        }}
+        aria-pressed={active}
         className={cn(
-          'group flex w-full items-center gap-2 rounded py-1 pr-1.5 text-left text-[12px] transition-colors',
+          'flex min-h-9 w-full items-center gap-2 rounded-md py-1 pr-2 text-left text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-sky-400',
           active ? 'bg-sky-500/15 text-sky-100 ring-1 ring-inset ring-sky-500/40' : 'text-slate-300 hover:bg-[#152033]',
         )}
         style={{ paddingLeft: 6 + depth * 12 }}
@@ -152,14 +232,23 @@ export function NicheSidebar() {
     return [item(n.slug, label, n.icon, n.color, n.channel_count, depth), ...kids]
   }
 
+  const visibleNiches = roots.flatMap((r) => render(r.slug, 0))
+
   return (
-    <aside className="flex w-52 shrink-0 flex-col border-r border-[#1e2a3d] bg-[#0a101c]" data-testid="niche-sidebar">
-      <div className="space-y-2 px-2.5 pb-2 pt-3">
-        <div className="px-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-500">{t('sidebar.niches')}</div>
+    <aside
+      ref={panel}
+      id={NICHE_POPOVER_ID}
+      aria-label={t('sidebar.niches')}
+      className="niche-picker z-40 flex flex-col rounded-xl border border-navy-700 bg-navy-850 text-slate-200 shadow-2xl"
+      data-testid="niche-sidebar"
+    >
+      <div className="space-y-2 px-3 pb-2 pt-3">
+        <div className="px-0.5 text-sm font-semibold text-slate-100">{t('sidebar.niches')}</div>
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-slate-500" />
+          <Search className="pointer-events-none absolute left-2.5 top-2 size-4 text-slate-400" aria-hidden="true" />
           <Input
-            className="h-7 pl-7 text-[12px]"
+            ref={searchInput}
+            className="pl-8"
             placeholder={t('sidebar.search')}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
@@ -167,9 +256,10 @@ export function NicheSidebar() {
           />
         </div>
       </div>
-      <div className="min-h-0 flex-1 space-y-px overflow-y-auto px-1.5 pb-3">
+      <div className="min-h-0 flex-1 space-y-px overflow-y-auto px-2 pb-2">
         {item(null, t('sidebar.allNiches'), null, null, total)}
-        {roots.flatMap((r) => render(r.slug, 0))}
+        {visibleNiches}
+        {q && visibleNiches.length === 0 && <p className="px-2 py-3 text-sm text-slate-400">{t('sidebar.noMatch')}</p>}
       </div>
     </aside>
   )
@@ -179,7 +269,7 @@ export function Toasts() {
   const toasts = useUi((s) => s.toasts)
   const dismiss = useUi((s) => s.dismissToast)
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-96 flex-col gap-2">
+    <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2">
       {toasts.map((t) => {
         const Icon = t.kind === 'error' ? TriangleExclamationPoint : t.kind === 'success' ? CircleCheck : Info
         return (

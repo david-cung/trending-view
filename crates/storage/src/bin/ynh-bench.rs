@@ -12,6 +12,7 @@
 
 use std::time::Instant;
 
+use ynh_storage::analytics::AnalysisSource;
 use ynh_storage::query::{
     query_channels, query_videos, ChannelQuery, ChannelSort, VideoQuery, VideoSort,
 };
@@ -305,34 +306,56 @@ fn main() {
     report.insert(
         "videos_small_channel_hits".into(),
         time(n.min(10), || {
-            ynh_storage::analytics::small_channel_hits(&reader, 10_000, 1_000_000, None, 50)
-                .unwrap();
+            ynh_storage::analytics::small_channel_hits(
+                &reader,
+                10_000,
+                1_000_000,
+                None,
+                50,
+                AnalysisSource::Synthetic,
+            )
+            .unwrap();
         }),
     );
     let a = |name: &str| format!("analytics_{name}");
     report.insert(
         a("country_distribution"),
         time(n.min(5), || {
-            ynh_storage::analytics::country_distribution(&reader, None, 50).unwrap();
+            ynh_storage::analytics::country_distribution(
+                &reader,
+                None,
+                50,
+                AnalysisSource::Synthetic,
+            )
+            .unwrap();
         }),
     );
     report.insert(
         a("subscriber_bands"),
         time(n.min(5), || {
-            ynh_storage::analytics::subscriber_bands(&reader, None).unwrap();
+            ynh_storage::analytics::subscriber_bands(&reader, None, AnalysisSource::Synthetic)
+                .unwrap();
         }),
     );
     report.insert(
         a("niche_distribution"),
         time(n.min(5), || {
-            ynh_storage::analytics::niche_distribution(&reader).unwrap();
+            ynh_storage::analytics::niche_distribution(&reader, AnalysisSource::Synthetic).unwrap();
         }),
     );
     let now = ynh_domain::time::now_ts();
     report.insert(
         a("publication_frequency_52w"),
         time(n.min(5), || {
-            ynh_storage::analytics::publication_frequency(&reader, None, None, 52, now).unwrap();
+            ynh_storage::analytics::publication_frequency(
+                &reader,
+                None,
+                None,
+                52,
+                now,
+                AnalysisSource::Synthetic,
+            )
+            .unwrap();
         }),
     );
     report.insert(

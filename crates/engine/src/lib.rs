@@ -98,7 +98,8 @@ pub struct ProviderInfo {
 }
 
 /// How often retention pruning runs while the app stays open.
-const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const MAINTENANCE_INTERVAL: Duration =
+    Duration::from_secs(maintenance::API_EXPIRY_INTERVAL_SECONDS);
 
 #[derive(Clone)]
 pub(crate) struct RunnerHandle {
@@ -118,6 +119,7 @@ pub(crate) struct Shared {
     pub runners: Mutex<HashMap<i64, RunnerHandle>>,
     pub metrics: Arc<RuntimeMetrics>,
     pub quota: Arc<QuotaTracker>,
+    search_quota: Arc<QuotaTracker>,
     pub closing: CancellationToken,
 }
 
@@ -203,6 +205,11 @@ impl Engine {
             u64::from(settings.daily_quota_units),
             used.max(0) as u64,
         ));
+        let search_used = deps.db.read(maintenance::api_search_calls_today).await?;
+        let search_quota = Arc::new(QuotaTracker::new(
+            u64::from(settings.daily_search_calls),
+            search_used.max(0) as u64,
+        ));
         let placeholder: Arc<dyn YoutubeProvider> = Arc::new(unconfigured::Unconfigured::new(
             quota.clone(),
             "initializing",
@@ -216,6 +223,7 @@ impl Engine {
             runners: Mutex::new(HashMap::new()),
             metrics: Arc::new(RuntimeMetrics::default()),
             quota,
+            search_quota,
             closing: CancellationToken::new(),
         });
         let engine = Arc::new(Engine {
@@ -232,7 +240,6 @@ impl Engine {
         });
         engine.rebuild_provider().await;
         engine.recover().await?;
-        prune_history(&engine.shared).await;
         tokio::spawn(maintenance_loop(engine.shared.clone()));
         Ok(engine)
     }
@@ -288,6 +295,7 @@ impl Engine {
                 max_response_bytes: settings.max_response_bytes,
                 requests_per_second: settings.requests_per_second,
                 quota: self.shared.quota.clone(),
+                search_quota: self.shared.search_quota.clone(),
                 extractor_binary,
                 max_extractor_processes: settings.max_concurrent_requests,
             };
@@ -369,6 +377,9 @@ impl Engine {
         self.shared
             .quota
             .set_limit(u64::from(new.daily_quota_units));
+        self.shared
+            .search_quota
+            .set_limit(u64::from(new.daily_search_calls));
         if new.provider != old.provider {
             // Quota is per provider; mock usage must not exhaust the real API's budget.
             let id = new.provider.as_str();
@@ -412,7 +423,7 @@ impl Engine {
     }
 
     pub fn quota_status(&self) -> QuotaStatus {
-        self.shared.quota.status()
+        self.shared.provider().1.quota_status()
     }
 
     pub fn provider_info(&self) -> ProviderInfo {
@@ -499,7 +510,7 @@ impl Engine {
 
     pub async fn start_campaign(self: &Arc<Self>, id: i64) -> Result<()> {
         let campaign = self.get_campaign(id).await?;
-        let (kind, _) = self.shared.provider();
+        let (kind, provider) = self.shared.provider();
         if campaign.provider != kind.as_str() {
             return Err(EngineError::Conflict(format!(
                 "this campaign was created with the '{}' provider; switch the provider in Settings to resume it",
@@ -511,6 +522,9 @@ impl Engine {
                 "cannot start a campaign in state {}",
                 campaign.state.as_str()
             )));
+        }
+        if provider.capabilities().id == unconfigured::PROVIDER_ID {
+            provider.check_connection().await?;
         }
         self.shared
             .db
@@ -723,15 +737,32 @@ async fn prune_history(shared: &Shared) {
 /// Keeps provider logs and metric history inside their retention windows for
 /// sessions that stay open for days (pruning at startup alone let them grow).
 async fn maintenance_loop(shared: Arc<Shared>) {
-    let mut tick = tokio::time::interval_at(
-        tokio::time::Instant::now() + MAINTENANCE_INTERVAL,
-        MAINTENANCE_INTERVAL,
-    );
+    let mut tick = tokio::time::interval(MAINTENANCE_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             _ = shared.closing.cancelled() => return,
-            _ = tick.tick() => prune_history(&shared).await,
+            _ = tick.tick() => {
+                prune_history(&shared).await;
+                let days = shared.settings().retention_days;
+                while !shared.closing.is_cancelled() {
+                    match shared.db.write(500, move |c| {
+                        maintenance::expire_api_batch(c, days, ynh_domain::time::now_ts())
+                    }).await {
+                        Ok(0) => break,
+                        Ok(_) => tokio::task::yield_now().await,
+                        Err(error) => {
+                            tracing::warn!(%error, "API data expiration failed");
+                            break;
+                        }
+                    }
+                }
+                if let Err(error) = shared.db.write(1, |c| {
+                    ynh_storage::watchlist::prune_orphans(c).map(|_| ())
+                }).await {
+                    tracing::warn!(%error, "Could not prune orphaned watchlist entries");
+                }
+            },
         }
     }
 }

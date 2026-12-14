@@ -10,7 +10,7 @@ describe('campaign helpers', () => {
 
   it('estimates the search quota upper bound', () => {
     const c = { ...defaultConfig(null), search_kinds: ['video', 'channel'] as const, max_pages_per_keyword: 3 }
-    expect(maxSearchQuota(10, { ...c, search_kinds: [...c.search_kinds] })).toBe(10 * 2 * 3 * 100)
+    expect(maxSearchQuota(10, { ...c, search_kinds: [...c.search_kinds] })).toBe(10 * 2 * 3)
   })
 
   it('maps lifecycle states to allowed actions', () => {

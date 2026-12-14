@@ -4,7 +4,7 @@
 //! deduplication; no in-memory ID sets are kept.
 
 use rusqlite::{params, Connection, OptionalExtension};
-use ynh_domain::{Channel, Video};
+use ynh_domain::{Channel, DataSource, Video};
 
 use crate::Result;
 
@@ -56,10 +56,10 @@ pub fn upsert_channel(conn: &Connection, ch: &Channel, now: i64) -> Result<Upser
     let id: i64 = if ch.has_details() {
         conn.prepare_cached(
             "UPDATE channels SET title = ?2, handle = ?3, description = ?4,
-                avatar_url = COALESCE(?5, avatar_url), subscriber_count = ?6, view_count = ?7,
+                avatar_url = COALESCE(?5, CASE WHEN source = ?14 THEN avatar_url END), subscriber_count = ?6, view_count = ?7,
                 video_count = ?8, declared_country = ?9, default_language = ?10,
-                uploads_playlist_id = COALESCE(?11, uploads_playlist_id),
-                published_at = COALESCE(?12, published_at), last_refreshed_at = ?13,
+                uploads_playlist_id = COALESCE(?11, CASE WHEN source = ?14 THEN uploads_playlist_id END),
+                published_at = COALESCE(?12, CASE WHEN source = ?14 THEN published_at END), last_refreshed_at = ?13,
                 source = ?14, flags = ?15
              WHERE youtube_id = ?1 RETURNING id",
         )?
@@ -85,12 +85,12 @@ pub fn upsert_channel(conn: &Connection, ch: &Channel, now: i64) -> Result<Upser
         )?
     } else {
         conn.prepare_cached(
-            "UPDATE channels SET avatar_url = COALESCE(avatar_url, ?2),
-                published_at = COALESCE(published_at, ?3)
+            "UPDATE channels SET avatar_url = COALESCE(avatar_url, CASE WHEN source = ?4 THEN ?2 END),
+                published_at = COALESCE(published_at, CASE WHEN source = ?4 THEN ?3 END)
              WHERE youtube_id = ?1 RETURNING id",
         )?
         .query_row(
-            params![ch.youtube_id, ch.avatar_url, ch.published_at],
+            params![ch.youtube_id, ch.avatar_url, ch.published_at, ch.source.as_str()],
             |r| r.get(0),
         )?
     };
@@ -139,9 +139,9 @@ pub fn upsert_video(conn: &Connection, v: &Video, now: i64) -> Result<Upserted> 
     } else if v.has_details() {
         conn.prepare_cached(
             "UPDATE videos SET channel_id = ?2, title = ?3, description = ?4,
-                thumbnail_url = COALESCE(?5, thumbnail_url), duration_seconds = ?6,
+                thumbnail_url = COALESCE(?5, CASE WHEN source = ?16 THEN thumbnail_url END), duration_seconds = ?6,
                 view_count = ?7, like_count = ?8, comment_count = ?9,
-                published_at = COALESCE(?10, published_at), last_refreshed_at = ?11,
+                published_at = COALESCE(?10, CASE WHEN source = ?16 THEN published_at END), last_refreshed_at = ?11,
                 content_type = ?12, default_language = ?13, default_audio_language = ?14,
                 category_id = ?15, source = ?16, flags = ?17
              WHERE youtube_id = ?1 RETURNING id",
@@ -170,9 +170,9 @@ pub fn upsert_video(conn: &Connection, v: &Video, now: i64) -> Result<Upserted> 
         )?
     } else {
         conn.prepare_cached(
-            "UPDATE videos SET thumbnail_url = COALESCE(thumbnail_url, ?2) WHERE youtube_id = ?1 RETURNING id",
+            "UPDATE videos SET thumbnail_url = COALESCE(thumbnail_url, CASE WHEN source = ?3 THEN ?2 END) WHERE youtube_id = ?1 RETURNING id",
         )?
-        .query_row(params![v.youtube_id, v.thumbnail_url], |r| r.get(0))?
+        .query_row(params![v.youtube_id, v.thumbnail_url, v.source.as_str()], |r| r.get(0))?
     };
     if v.has_details() {
         if let Some(views) = v.view_count {
@@ -208,7 +208,9 @@ pub fn record_channel_metrics(
     ch: &Channel,
     now: i64,
 ) -> Result<()> {
-    if ch.subscriber_count.is_none() && ch.view_count.is_none() && ch.video_count.is_none() {
+    if ch.source == DataSource::YoutubeDataApi
+        || (ch.subscriber_count.is_none() && ch.view_count.is_none() && ch.video_count.is_none())
+    {
         return Ok(());
     }
     conn.prepare_cached(
@@ -220,7 +222,9 @@ pub fn record_channel_metrics(
 }
 
 pub fn record_video_metrics(conn: &Connection, video_id: i64, v: &Video, now: i64) -> Result<()> {
-    if v.view_count.is_none() && v.like_count.is_none() && v.comment_count.is_none() {
+    if v.source == DataSource::YoutubeDataApi
+        || (v.view_count.is_none() && v.like_count.is_none() && v.comment_count.is_none())
+    {
         return Ok(());
     }
     conn.prepare_cached(

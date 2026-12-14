@@ -3,8 +3,6 @@ import type { CampaignConfig, CampaignState } from './types'
 export const REGIONS = ['US', 'GB', 'CA', 'AU', 'IN', 'VN', 'JP', 'KR', 'DE', 'FR', 'ES', 'BR', 'MX', 'ID', 'PH', 'TH']
 export const LANGUAGES = ['en', 'vi', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'id', 'th', 'hi']
 
-export const SEARCH_QUOTA_COST = 100
-
 export function defaultConfig(niche: string | null): CampaignConfig {
   return {
     name: '',
@@ -37,9 +35,9 @@ export function parseKeywords(text: string): string[] {
     .filter(Boolean)
 }
 
-/** Upper bound on search quota: keywords × search kinds × pages × 100 units. */
+/** Planned search pages before retries. The YouTube search bucket charges per page. */
 export function maxSearchQuota(keywordCount: number, c: CampaignConfig): number {
-  return keywordCount * c.search_kinds.length * c.max_pages_per_keyword * SEARCH_QUOTA_COST
+  return keywordCount * c.search_kinds.length * c.max_pages_per_keyword
 }
 
 export const ACTIVE_STATES: CampaignState[] = ['QUEUED', 'RUNNING', 'PAUSING', 'STOPPING']

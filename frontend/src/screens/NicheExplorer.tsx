@@ -127,6 +127,7 @@ export function NicheExplorer() {
             </Card>
             <Card title={t('niche.insight')}>
               <div className="p-4">
+                <p className="mb-2 text-xs text-slate-400">{t('market.sourceNote')}</p>
                 {insight.data ? (
                   <dl className="grid grid-cols-2 gap-3 text-sm">
                     {(
