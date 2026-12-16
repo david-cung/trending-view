@@ -1,32 +1,92 @@
-# YouTube Niche Harvester
+# Trending View — YouTube niche research tool
 
-Local-first desktop app for discovering YouTube channels and videos by niche,
-tracking them over time and analysing the collected sample. Rust backend
-(Tauri v2, SQLite WAL + FTS5) and a React frontend. YouTube is the data source.
+![Trending View. Small channels. Breakout videos.](docs/promo/banner.jpg)
+
+Find **YouTube videos with far more views than their channels have subscribers**.
+Trending View helps you research a niche, compare channels and save examples
+for your next video. It stores results locally and works without a YouTube API
+key through [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+
+[Try the filters](#how-to-find-small-youtube-channels-with-high-views) ·
+[Run from source](#quick-start) · [FAQ](#faq) ·
+[Hướng dẫn tiếng Việt](docs/huong-dan.md)
 
 ## Trending View in 28 seconds
 
-See how to find popular videos from small channels, combine filters and export
-a shortlist. This Vietnamese demo uses illustrative data.
+The Vietnamese demo and screenshots use labelled sample data. The preview is
+silent. Download the MP4 with music in [landscape (16:9)](docs/promo/Trending-View-16x9.mp4?raw=true)
+or [portrait (9:16)](docs/promo/Trending-View-9x16.mp4?raw=true).
 
 [![Trending View demo showing campaign setup, video filters and export](docs/promo/Trending-View-preview.webp)](docs/promo/Trending-View-16x9.mp4?raw=true)
 
-Download the full video with music in [landscape (16:9)](docs/promo/Trending-View-16x9.mp4?raw=true)
-or [portrait (9:16)](docs/promo/Trending-View-9x16.mp4?raw=true).
+## How to find small YouTube channels with high views
+
+Suppose you want to make animated stories about work. Which videos reached
+well beyond the size of their channel?
+
+1. [Configure yt-dlp](#quick-start). On **Dashboard**, choose **Animation**,
+   enter `office animation` under **Seed keywords** and select **Start campaign**.
+2. Open **Videos** and choose your campaign. Set **Min video views** to
+   `100000` and **Max channel subscribers** to `49999`. Both limits apply together.
+3. Compare **Views / sub**. In the demo, 360,000 views on a 12,000-subscriber
+   channel gives a ratio of **30×**. Check the publication date too. Older videos
+   have had more time to accumulate views.
+4. Bookmark interesting videos for your **Watchlist**, or choose **Export
+   filtered results** to save the full shortlist as CSV, Excel (XLSX) or JSON.
+
+![Videos filtered to at least 100,000 views on channels with fewer than 50,000 subscribers. The rows are mock examples.](docs/promo/videos.png)
+
+For one result per channel, open **Market → Small channels with high-view videos**.
+Set the two thresholds again there. Market ranks each channel's most-viewed
+video in your yt-dlp sample by views per subscriber.
+
+<details>
+<summary>See the campaign dashboard and progress controls</summary>
+
+![Animation campaign with a seed keyword, progress, pause and stop controls in demo mode](docs/promo/campaign.png)
+
+</details>
 
 ## Features
 
-- **Providers:** `yt-dlp` for public YouTube metadata, the optional YouTube Data
-  API v3 with an API key in the operating system credential store, and a
-  deterministic demo provider. Demo records are marked `[MOCK]`.
-- **Campaigns:** keyword discovery per niche/region/language with a persistent,
-  idempotent job queue, pause/resume/stop, crash recovery and quota-aware pausing
-  (`QUOTA_EXHAUSTED`) — quota limits are never bypassed.
-- **Screens:** Dashboard, Niche Explorer, Channel Explorer, Video Explorer,
-  Campaign Manager, Market Analysis, Watchlist, System Monitor, Settings.
-  English and Vietnamese UI.
-- **Exports:** CSV / JSON / XLSX, streamed with bounded memory, spreadsheet
-  formula-injection protection.
+| Goal | Where to go |
+| --- | --- |
+| Explore a niche | **Niches** includes 27 built-in categories, custom niches and keyword lists. |
+| Compare competitors | **Channels** and **Videos** let you search, filter and pin results. Save channels and videos to **Watchlist**. |
+| Research a U.S. audience | **Videos → U.S. adult audience** finds topics in titles and descriptions. **Why it fits** shows the matching excerpts. |
+| Resume a search | **Campaigns** keeps progress across pauses and restarts. Official API campaigns pause when the quota runs out. |
+| Check collection health | **System** shows requests, quotas and local database activity. |
+
+The desktop interface is available in English and Vietnamese. Some build files
+and desktop windows use the name **YouTube Niche Harvester**.
+
+## FAQ
+
+### Can I research YouTube without an API key?
+
+Yes. The default provider uses yt-dlp for public metadata only. It skips audio
+and video downloads. The optional YouTube Data API v3 requires a key.
+The demo provider uses records marked `[MOCK]`.
+
+### How can I find topics for U.S. adults?
+
+Enable **U.S. adult audience** in **Videos** on results collected with yt-dlp.
+The filter looks for both an adult-life topic and a U.S. context. In the
+example below, a job interview supplies the topic and an American office
+supplies the setting. That could inspire a story about interviewing with a
+former boss.
+
+![Why it fits shows the job interview and American office excerpts in a mock example](docs/promo/detail.png)
+
+These excerpts describe the content. Actual viewer ages and locations require
+authorized YouTube Analytics data. [How the filter works](docs/analytics.md#us-adult-audience-filter).
+
+### Does a high views-per-subscriber ratio mean a video went viral?
+
+A high ratio tells you how views compare to channel size. To judge whether
+the video is unusual for that channel, compare it with other uploads of
+similar age and format. Missing statistics appear as `—`. Market reports cover
+only the collected sample. See the [metric definitions](docs/analytics.md).
 
 ## Requirements
 
@@ -40,6 +100,9 @@ or [portrait (9:16)](docs/promo/Trending-View-9x16.mp4?raw=true).
 
 ## Quick start
 
+Use a [Tauri development environment](https://v2.tauri.app/start/prerequisites/)
+with the tools above. Run these commands from the repository root.
+
 ```sh
 npm install                 # Tauri CLI
 npm --prefix frontend install
@@ -47,11 +110,11 @@ npm run dev                 # tauri dev: Vite on 127.0.0.1:1420 + Rust app
 npm run build               # release bundle (target/release/bundle/…)
 ```
 
-New databases use **yt-dlp**. Run `bash scripts/fetch-ytdlp.sh` from the
-repository to get the appropriate executable. In **Settings**, enter its
-absolute path in **yt-dlp binary path**, select **yt-dlp**, and save. **Test
-connection** checks that YouTube returns a video. Choose a keyword and start a
-campaign from **Dashboard** to collect channel and video metadata.
+**For yt-dlp**, use an existing executable or run `bash scripts/fetch-ytdlp.sh`
+in a separate terminal at the repository root. The script downloads the
+platform binary into `binaries/`. In **Settings**, select **yt-dlp**, enter the
+absolute path in **yt-dlp binary path**, save and click **Test connection**.
+Then [start your first campaign](#how-to-find-small-youtube-channels-with-high-views).
 
 To use the official provider, choose **YouTube Data API v3**, enter the key,
 click **Save key**, then save the settings and test the connection. The
@@ -63,6 +126,9 @@ demo campaigns. Choose **Delete all mock & synthetic data** to include
 benchmark records.
 
 ## Checks
+
+The backend uses Rust, Tauri v2 and SQLite (WAL and FTS5). The frontend uses
+React and TypeScript. Run the following checks from the repository root.
 
 ```sh
 cargo fmt --all -- --check
