@@ -4,6 +4,18 @@ Local-first desktop app for discovering YouTube channels and videos by niche,
 tracking them over time and analysing the collected sample. Rust backend
 (Tauri v2, SQLite WAL + FTS5) and a React frontend. YouTube is the data source.
 
+## Trending View in 28 seconds
+
+See how to find popular videos from small channels, combine filters and export
+a shortlist. This Vietnamese demo uses illustrative data.
+
+[![Trending View demo showing campaign setup, video filters and export](docs/promo/Trending-View-preview.webp)](docs/promo/Trending-View-16x9.mp4?raw=true)
+
+Download the full video with music in [landscape (16:9)](docs/promo/Trending-View-16x9.mp4?raw=true)
+or [portrait (9:16)](docs/promo/Trending-View-9x16.mp4?raw=true).
+
+## Features
+
 - **Providers:** `yt-dlp` for public YouTube metadata, the optional YouTube Data
   API v3 with an API key in the operating system credential store, and a
   deterministic demo provider. Demo records are marked `[MOCK]`.
