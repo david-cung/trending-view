@@ -1,7 +1,7 @@
 # Performance
 
-All numbers below were measured on one machine; nothing is extrapolated.
-Re-run the commands to get numbers for your hardware.
+Measurements are specific to the hardware and workload described in each
+section. Re-run the benchmarks to get numbers for your hardware.
 
 **Machine:** Apple M1 Pro (10 cores), 16 GiB RAM, internal SSD, macOS 26.7.3.
 Release builds (`cargo build --release`), Rust 1.97, bundled SQLite (rusqlite
@@ -142,6 +142,32 @@ App bundle size: 19.6 MiB (`.app`, unsigned, arm64).
 
 `vite build` (2026-12-01): main chunk 525 kB (153 kB gzip), ECharts chunk
 552 kB (187 kB gzip), CSS 42 kB (8 kB gzip).
+
+## Dashboard startup and campaign job queries
+
+On Windows, Chromium requested 1,095.6 kB of JavaScript when opening the
+previous production Dashboard build and 487.3 kB after splitting secondary
+screens and chart rendering into on-demand modules. The same assets totalled
+342.7 kB and 148.1 kB respectively when compressed with gzip. The test used an
+empty browser cache and a fake IPC backend. ECharts first loaded when the test
+opened Market Analysis and rendered a chart.
+
+The following p50 query timings use SQLite 3.42 on Windows, with an in-memory
+database containing 100,000 synthetic jobs in the measured campaign and
+25,000 in another campaign. Each measurement followed 5 warmup runs and used
+31 timed runs. The before and after queries returned identical rows.
+
+| Operation | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| Count jobs by status | 15.406 | 0.009 |
+| List 200 recent jobs | 168.927 | 1.092 |
+| List 200 recent completed jobs | 134.637 | 0.826 |
+| List 200 recent failed jobs | 17.144 | 0.894 |
+| Update 1,000 statuses in one rolled-back transaction | 7.786 | 29.926 |
+
+Migration 0010 backfills the per-status counts and creates the recent-job
+indexes. Each job write maintains those counts and indexes in the same
+transaction. The update benchmark measures that extra work in memory.
 
 ## Audit notes (2026-12-01)
 

@@ -31,8 +31,8 @@ live verification.
 
 | Area | Status | Evidence |
 | --- | --- | --- |
-| Workspace: domain, providers, storage, engine, export, Tauri app | done | `cargo test --workspace` (99 tests), Clippy `-D warnings` and rustfmt clean |
-| SQLite WAL, single writer with group commit, read pool, 9 migrations | done | `crates/storage/src/db.rs` tests, `tests/storage.rs` |
+| Workspace: domain, providers, storage, engine, export, Tauri app | done | `cargo test --workspace` (102 tests), Clippy `-D warnings` and rustfmt clean |
+| SQLite WAL, single writer with group commit, read pool, 10 migrations | done | `crates/storage/src/db.rs` tests, `tests/storage.rs` |
 | Keyset pagination on every sortable list, index usage asserted | done | `sorted_pages_use_indexes`, `small_channel_hits_walk_the_ratio_index` |
 | FTS5 search (channels, videos), injection-safe, adaptive plan | done | `search_plans_agree_with_brute_force` |
 | Exact dashboard/niche counters at any scale | done | `overview_counters_match_table_counts`, `synthetic_niche_assignment_is_idempotent` |
@@ -51,7 +51,7 @@ live verification.
 | Screens: Dashboard, Niche Explorer, Channel Explorer, Video Explorer, Campaign Manager, Market Analysis, Watchlist, System Monitor, Settings | done | Playwright e2e (Chromium) visits all screens |
 | English / Vietnamese UI | done | typed dictionaries; e2e switches to Vietnamese |
 | Frontend lint, typecheck, unit tests, build | done | `npm --prefix frontend run check` (14 Vitest tests) |
-| E2E tests | done (Chromium) | 11 Playwright tests against a labelled fake IPC layer, including keyboard access to niche filters and the minimum desktop window size |
+| E2E tests | done (Chromium) | 12 Playwright tests against a labelled fake IPC layer, including combined video audience filters, keyboard access to niche filters, and the minimum desktop window size |
 | Release bundle | done (macOS) | `npx tauri build --bundles app` → 19.6 MiB `.app`; launches, migrates an existing database through the current schema, UI loads and calls IPC (verified from logs), also against the 10M-row database |
 | Benchmarks 100k / 1M / 10M | done | `performance.md` |
 

@@ -286,6 +286,7 @@ export interface VideoRow {
   channel: ChannelBrief
   views_per_subscriber: number | null
   engagement_rate: number | null
+  us_adult_evidence?: { adult_topic: string; us_context: string }
 }
 
 export interface MetricPoint {
@@ -342,6 +343,7 @@ export interface VideoQuery {
   min_duration?: number | null
   max_duration?: number | null
   source?: string | null
+  us_adult_only?: boolean
   details_only?: boolean
   pinned_only?: boolean
   watchlist_only?: boolean

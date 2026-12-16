@@ -73,3 +73,13 @@ latest campaigns.
 Totals (channels by source, channels with details, videos) come from the
 trigger-maintained `row_counts` table and are exact. "Completion %" for a
 campaign is `qualified_channels / target_channels`, capped at 100 %.
+
+## U.S. adult audience filter
+
+In Videos, **U.S. adult audience** combines with the niche, campaign, search,
+subscriber, and views filters. The existing full-text index finds videos
+collected with yt-dlp whose title or description contains both an adult-life
+topic and a U.S. context. A known non-English language or preschool wording in
+the title excludes a match. **Why it fits** shows excerpts for the two signals.
+The filter suggests topics for editorial review. Viewer demographics require
+authorized YouTube Analytics data.

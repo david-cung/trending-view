@@ -4,7 +4,7 @@
 //! results are written in the same transaction that marks the job done, so a
 //! crash can at worst re-run a job whose results were never committed.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Row};
 use serde::Serialize;
 use ynh_domain::time::now_ts;
 use ynh_domain::{JobKind, JobPayload};
@@ -186,11 +186,11 @@ pub fn skip_pending(conn: &Connection, campaign_id: i64, kind: Option<JobKind>) 
     })
 }
 
+const COUNTS_SQL: &str = "SELECT status, job_count FROM campaign_job_counts WHERE campaign_id = ?1";
+
 pub fn counts(conn: &Connection, campaign_id: i64) -> Result<JobCounts> {
     let mut c = JobCounts::default();
-    let mut stmt = conn.prepare_cached(
-        "SELECT status, COUNT(*) FROM crawl_jobs WHERE campaign_id = ?1 GROUP BY status",
-    )?;
+    let mut stmt = conn.prepare_cached(COUNTS_SQL)?;
     let rows = stmt.query_map([campaign_id], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
     })?;
@@ -230,48 +230,154 @@ pub struct JobRow {
     pub updated_at: i64,
 }
 
+// The filtered and unfiltered forms each seek in their own recent-jobs index.
+const RECENT_JOBS_SQL: &str =
+    "SELECT id, kind, status, attempts, max_attempts, last_error, result_count, payload, updated_at
+     FROM crawl_jobs WHERE campaign_id = ?1 ORDER BY updated_at DESC, id DESC LIMIT ?2";
+const RECENT_JOBS_BY_STATUS_SQL: &str =
+    "SELECT id, kind, status, attempts, max_attempts, last_error, result_count, payload, updated_at
+     FROM crawl_jobs WHERE campaign_id = ?1 AND status = ?2 ORDER BY updated_at DESC, id DESC LIMIT ?3";
+
 pub fn list(
     conn: &Connection,
     campaign_id: i64,
     status: Option<&str>,
     limit: u32,
 ) -> Result<Vec<JobRow>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, kind, status, attempts, max_attempts, last_error, result_count, payload, updated_at
-         FROM crawl_jobs WHERE campaign_id = ?1 AND (?2 IS NULL OR status = ?2)
-         ORDER BY updated_at DESC, id DESC LIMIT ?3",
-    )?;
-    let rows = stmt.query_map(params![campaign_id, status, limit.min(500)], |r| {
-        let payload: String = r.get(7)?;
-        let summary = match serde_json::from_str::<JobPayload>(&payload) {
-            Ok(JobPayload::Search {
-                keyword,
-                kind,
-                page_index,
-                ..
-            }) => {
-                format!(
-                    "{} search \"{keyword}\" page {}",
-                    kind.as_str(),
-                    page_index + 1
-                )
-            }
-            Ok(JobPayload::ChannelDetails { ids }) => format!("{} channel(s)", ids.len()),
-            Ok(JobPayload::VideoDetails { ids }) => format!("{} video(s)", ids.len()),
-            Ok(JobPayload::ChannelUploads { channel_id, .. }) => format!("uploads of {channel_id}"),
-            Err(_) => "corrupt payload".into(),
-        };
-        Ok(JobRow {
-            id: r.get(0)?,
-            kind: r.get(1)?,
-            status: r.get(2)?,
-            attempts: r.get(3)?,
-            max_attempts: r.get(4)?,
-            last_error: r.get(5)?,
-            result_count: r.get(6)?,
-            summary,
-            updated_at: r.get(8)?,
-        })
+    let limit = limit.min(500);
+    let mut stmt = conn.prepare_cached(match status {
+        Some(_) => RECENT_JOBS_BY_STATUS_SQL,
+        None => RECENT_JOBS_SQL,
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let rows = match status {
+        Some(status) => stmt.query(params![campaign_id, status, limit])?,
+        None => stmt.query(params![campaign_id, limit])?,
+    };
+    Ok(rows.mapped(map_job_row).collect::<rusqlite::Result<_>>()?)
+}
+
+fn map_job_row(r: &Row<'_>) -> rusqlite::Result<JobRow> {
+    let payload: String = r.get(7)?;
+    let summary = match serde_json::from_str::<JobPayload>(&payload) {
+        Ok(JobPayload::Search {
+            keyword,
+            kind,
+            page_index,
+            ..
+        }) => {
+            format!(
+                "{} search \"{keyword}\" page {}",
+                kind.as_str(),
+                page_index + 1
+            )
+        }
+        Ok(JobPayload::ChannelDetails { ids }) => format!("{} channel(s)", ids.len()),
+        Ok(JobPayload::VideoDetails { ids }) => format!("{} video(s)", ids.len()),
+        Ok(JobPayload::ChannelUploads { channel_id, .. }) => format!("uploads of {channel_id}"),
+        Err(_) => "corrupt payload".into(),
+    };
+    Ok(JobRow {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        status: r.get(2)?,
+        attempts: r.get(3)?,
+        max_attempts: r.get(4)?,
+        last_error: r.get(5)?,
+        result_count: r.get(6)?,
+        summary,
+        updated_at: r.get(8)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{migrations, query::explain};
+    use rusqlite::types::Value;
+
+    #[test]
+    fn job_queries_follow_status_changes_after_an_upgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for (_, _, sql) in migrations::MIGRATIONS.iter().filter(|(v, _, _)| *v <= 9) {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations VALUES (9, 'analysis_sources', 0);
+             INSERT INTO campaigns (id, uuid, name, provider, state, config_json, target_channels, created_at, updated_at)
+             VALUES (1, 'a', '[MOCK] a', 'mock', 'PAUSED', '{}', 1, 0, 0),
+                    (2, 'b', '[MOCK] b', 'mock', 'PAUSED', '{}', 1, 0, 0);
+             INSERT INTO crawl_jobs (id, campaign_id, kind, job_key, payload, status, priority, max_attempts, next_run_at, created_at, updated_at)
+             VALUES (1, 1, 'video_details', 'a', '{}', 'running', 1, 2, 0, 0, 10),
+                    (2, 1, 'video_details', 'b', '{}', 'failed', 1, 2, 0, 0, 10),
+                    (3, 2, 'video_details', 'a', '{}', 'done', 1, 2, 0, 0, 10);",
+        )
+        .unwrap();
+
+        assert!(migrations::migrate(&mut conn).unwrap().contains(&10));
+        assert_eq!(counts(&conn, 1).unwrap().running, 1);
+        assert_eq!(counts(&conn, 1).unwrap().failed, 1);
+        assert_eq!(list(&conn, 1, None, 1).unwrap()[0].id, 2);
+        assert_eq!(list(&conn, 1, Some("running"), 1).unwrap()[0].id, 1);
+
+        let tx = conn.transaction().unwrap();
+        reset_running(&tx, None).unwrap();
+        retry_failed(&tx, 1).unwrap();
+        assert_eq!(counts(&tx, 1).unwrap().pending, 2);
+        tx.rollback().unwrap();
+        assert_eq!(counts(&conn, 1).unwrap().running, 1);
+
+        complete(&conn, 1, 4).unwrap();
+        assert_eq!(counts(&conn, 1).unwrap().done, 1);
+        conn.execute("DELETE FROM crawl_jobs WHERE id = 2", [])
+            .unwrap();
+        assert_eq!(counts(&conn, 1).unwrap().failed, 0);
+        conn.execute("DELETE FROM campaigns WHERE id = 1", [])
+            .unwrap();
+        assert_eq!(counts(&conn, 1).unwrap(), JobCounts::default());
+        assert_eq!(counts(&conn, 2).unwrap().done, 1);
+
+        let payload = JobPayload::VideoDetails {
+            ids: vec!["aaaaaaaaaaa".into()],
+        };
+        assert!(enqueue(&conn, 2, &payload, 2, 10).unwrap());
+        assert!(!enqueue(&conn, 2, &payload, 2, 10).unwrap());
+        let other_payload = JobPayload::VideoDetails {
+            ids: vec!["bbbbbbbbbbb".into()],
+        };
+        assert!(enqueue(&conn, 2, &other_payload, 2, 10).unwrap());
+        assert_eq!(counts(&conn, 2).unwrap().pending, 2);
+    }
+
+    #[test]
+    fn job_queries_seek_without_sorting_the_campaign_history() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::migrate(&mut conn).unwrap();
+        for (sql, args, lookup) in [
+            (
+                COUNTS_SQL,
+                vec![Value::Integer(1)],
+                "SEARCH campaign_job_counts USING PRIMARY KEY",
+            ),
+            (
+                RECENT_JOBS_SQL,
+                vec![Value::Integer(1), Value::Integer(20)],
+                "idx_crawl_jobs_recent",
+            ),
+            (
+                RECENT_JOBS_BY_STATUS_SQL,
+                vec![
+                    Value::Integer(1),
+                    Value::Text("done".into()),
+                    Value::Integer(20),
+                ],
+                "idx_crawl_jobs_status_recent",
+            ),
+        ] {
+            let plan = explain(&conn, sql, &args).unwrap().join("\n");
+            assert!(plan.contains(lookup), "{plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        }
+    }
 }

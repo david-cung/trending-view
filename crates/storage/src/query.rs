@@ -453,6 +453,8 @@ pub struct VideoQuery {
     pub source: Option<String>,
     #[serde(skip)]
     pub match_channel_source: bool,
+    /// Require both an adult-life topic and a U.S. context in yt-dlp metadata.
+    pub us_adult_only: bool,
     pub details_only: bool,
     pub pinned_only: bool,
     pub watchlist_only: bool,
@@ -476,6 +478,12 @@ pub struct ChannelBrief {
     pub avatar_url: Option<String>,
     pub subscriber_count: Option<i64>,
     pub country: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UsAdultEvidence {
+    pub adult_topic: String,
+    pub us_context: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -506,7 +514,31 @@ pub struct VideoRow {
     pub views_per_subscriber: Option<f64>,
     /// (likes + comments) / views (derived; `None` if any input is unknown).
     pub engagement_rate: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub us_adult_evidence: Option<UsAdultEvidence>,
 }
+
+// English topic phrases in the existing title/description FTS index. Require
+// both kinds of evidence and exclude common preschool formats in the title.
+const ADULT_TOPIC_MATCH: &str = r#"("office comedy" OR "office humor" OR "office politics"
+    OR "workplace comedy" OR "workplace drama" OR "job interview" OR "performance review"
+    OR "toxic boss" OR "work from home" OR "dating app" OR "first date" OR "rent increase"
+    OR "paying rent" OR "roommate drama" OR "student loans" OR "student loan" OR "mortgage payment"
+    OR "first apartment" OR "co parenting" OR "meeting the in laws"
+    OR "retirement planning" OR "midlife crisis" OR "adulting" OR "cost of living")"#;
+const US_CONTEXT_MATCH: &str = r#"("united states" OR "american workplace" OR "us workplace"
+    OR "u s workplace" OR "american suburb" OR "american suburbs" OR "american office"
+    OR "hoa meeting" OR "hoa board" OR "homeowners association" OR "401k" OR "401 k"
+    OR "irs audit" OR "irs tax" OR "us taxes" OR "u s taxes" OR "fourth of july"
+    OR "american thanksgiving" OR "dmv appointment")"#;
+const PRESCHOOL_TITLE_MATCH: &str = r#"title : ("nursery rhyme" OR "nursery rhymes"
+    OR "for toddlers" OR "preschool learning" OR "for preschoolers" OR "learn colors")"#;
+
+const US_ADULT_EXCERPTS: &str = "
+    (SELECT snippet(videos_fts, -1, '', '', '…', 12) FROM videos_fts
+     WHERE rowid = page.id AND videos_fts MATCH ?),
+    (SELECT snippet(videos_fts, -1, '', '', '…', 12) FROM videos_fts
+     WHERE rowid = page.id AND videos_fts MATCH ?)";
 
 pub fn query_videos(conn: &Connection, q: &VideoQuery) -> Result<Page<VideoRow>> {
     let limit = page_limit(q.limit);
@@ -522,13 +554,20 @@ pub fn query_videos(conn: &Connection, q: &VideoQuery) -> Result<Page<VideoRow>>
     } else {
         "NULL"
     };
+    // Only extract snippets for rows that make the final page. Applying them
+    // before sorting would repeatedly read descriptions of discarded hits.
+    let (page_prefix, empty_evidence) = if q.us_adult_only {
+        ("WITH audience_page AS MATERIALIZED (", "")
+    } else {
+        ("", ", NULL, NULL")
+    };
     let mut sql = format!(
-        "SELECT v.id, v.youtube_id, v.title, {description_expr}, v.thumbnail_url, v.view_count, v.like_count,
+        "{page_prefix}SELECT v.id, v.youtube_id, v.title, {description_expr}, v.thumbnail_url, v.view_count, v.like_count,
             v.comment_count, v.duration_seconds, v.published_at, v.first_discovered_at,
             v.last_refreshed_at, v.content_type, v.source, v.flags, v.pinned, v.hidden,
             EXISTS(SELECT 1 FROM watchlists w WHERE w.kind = 'video' AND w.entity_id = v.id),
             c.id, c.youtube_id, c.title, c.handle, c.avatar_url, c.subscriber_count, c.declared_country,
-            {sort_expr}, c.source
+            {sort_expr} AS sort_key, c.source{empty_evidence}
          FROM "
     );
     let mut args: Vec<Value> = Vec::new();
@@ -546,7 +585,23 @@ pub fn query_videos(conn: &Connection, q: &VideoQuery) -> Result<Page<VideoRow>>
     if q.match_channel_source {
         sql.push_str(" AND c.source = v.source");
     }
-    if let Some(m) = q.search.as_deref().and_then(fts_query) {
+    let mut search_match = q.search.as_deref().and_then(fts_query);
+    if q.us_adult_only {
+        // Unknown language can still have English topic phrases. Keep rows
+        // with explicit non-English metadata out of this suggested audience.
+        let language = "LOWER(REPLACE(COALESCE(NULLIF(TRIM(v.default_audio_language), ''),
+            NULLIF(TRIM(v.default_language), ''), 'en'), '_', '-'))";
+        sql.push_str(&format!(
+            " AND v.source = 'yt_dlp' AND ({language} IN ('en', 'und') OR {language} LIKE 'en-%')"
+        ));
+        let audience_match =
+            format!("({ADULT_TOPIC_MATCH} AND {US_CONTEXT_MATCH}) NOT {PRESCHOOL_TITLE_MATCH}");
+        search_match = Some(match search_match {
+            Some(text) => format!("({text}) AND ({audience_match})"),
+            None => audience_match,
+        });
+    }
+    if let Some(m) = search_match {
         sql.push_str(&fts_filter(
             conn,
             "videos_fts",
@@ -613,6 +668,14 @@ pub fn query_videos(conn: &Connection, q: &VideoQuery) -> Result<Page<VideoRow>>
     let dir = if q.ascending { "ASC" } else { "DESC" };
     sql.push_str(&format!(" ORDER BY {sort_expr} {dir}, v.id {dir} LIMIT ?"));
     args.push(Value::Integer(i64::from(limit)));
+    if q.us_adult_only {
+        sql.push_str(&format!(
+            ") SELECT page.*, {US_ADULT_EXCERPTS} FROM audience_page page
+              ORDER BY page.sort_key {dir}, page.id {dir}"
+        ));
+        args.push(ADULT_TOPIC_MATCH.to_owned().into());
+        args.push(US_CONTEXT_MATCH.to_owned().into());
+    }
 
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut last_key = None;
@@ -642,6 +705,8 @@ fn map_video_row(r: &Row<'_>) -> rusqlite::Result<VideoRow> {
     let channel_source: String = r.get(26)?;
     let api_video = source == "youtube_data_api_v3";
     let can_compare_to_channel = !api_video && source == channel_source;
+    let adult_topic: Option<String> = r.get(27)?;
+    let us_context: Option<String> = r.get(28)?;
     Ok(VideoRow {
         id: r.get(0)?,
         url: ynh_domain::video_url(&youtube_id),
@@ -681,6 +746,12 @@ fn map_video_row(r: &Row<'_>) -> rusqlite::Result<VideoRow> {
         } else {
             crate::analytics::engagement_rate(views, likes, comments)
         },
+        us_adult_evidence: adult_topic
+            .zip(us_context)
+            .map(|(adult_topic, us_context)| UsAdultEvidence {
+                adult_topic: adult_topic.chars().take(180).collect(),
+                us_context: us_context.chars().take(180).collect(),
+            }),
     })
 }
 

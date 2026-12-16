@@ -100,9 +100,30 @@ test('all screens render and Vietnamese localization applies', async ({ page }) 
   await expect(page.getByRole('navigation', { name: 'Điều hướng chính' })).toContainText('Tổng quan')
 })
 
-test('market charts state when they are computed from a sample', async ({ page }) => {
+test('market charts load on demand and identify sampled data', async ({ page }) => {
+  const chartRequests = await page.evaluate(() => performance.getEntriesByType('resource')
+    .filter((entry) => new URL(entry.name).pathname.endsWith('/ChartCanvas.tsx')))
+  expect(chartRequests).toHaveLength(0)
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Market' }).click()
   await expect(page.getByTestId('chart-sample-note')).toContainText('50,000 most recently discovered of 120,000 channels')
+  await expect(page.locator('canvas').first()).toBeVisible()
+})
+
+test('video audience filtering combines with subscriber filters', async ({ page }) => {
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Videos' }).click()
+  await page.getByRole('textbox', { name: 'Max channel subscribers' }).fill('49999')
+  const audience = page.getByRole('button', { name: 'U.S. adult audience' })
+  await audience.click()
+  await expect(audience).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText(/Matches adult-life topics and U.S. context/)).toBeVisible()
+  await expect.poll(async () => {
+    const call = (await fakeCalls(page)).filter((c) => c.cmd === 'query_videos').at(-1)
+    return call?.args.query
+  }).toMatchObject({ us_adult_only: true, max_channel_subscribers: 49_999 })
+
+  await audience.click()
+  await expect(audience).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.getByText(/Matches adult-life topics and U.S. context/)).toBeHidden()
 })
 
 test('browser without the desktop runtime shows an explicit notice', async ({ browser }) => {

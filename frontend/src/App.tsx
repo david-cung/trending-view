@@ -1,18 +1,25 @@
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect, type ComponentType } from 'react'
 import { MonitorX } from 'lucide-react'
 import { hasDesktopRuntime } from '@/lib/ipc'
 import { errorMessage, useAppInfo, useEngineEvents } from '@/lib/queries'
 import { useT } from '@/lib/i18n'
-import { useUi } from '@/store/ui'
+import { useUi, type Screen } from '@/store/ui'
 import { ExportTray, MainNav, Toasts, TopBar } from '@/components/Layout'
 import { ChannelDrawer } from '@/components/ChannelDrawer'
 import { Dashboard } from '@/screens/Dashboard'
-import { NicheExplorer } from '@/screens/NicheExplorer'
-import { ChannelExplorer, VideoExplorer, Watchlist } from '@/screens/Explorers'
-import { CampaignManager } from '@/screens/CampaignManager'
-import { MarketAnalysis } from '@/screens/MarketAnalysis'
-import { SystemMonitor } from '@/screens/SystemMonitor'
-import { Settings } from '@/screens/Settings'
+import { Empty } from '@/components/ui'
+
+const SCREENS: Record<Screen, ComponentType> = {
+  dashboard: Dashboard,
+  niches: lazy(() => import('@/screens/NicheExplorer').then((module) => ({ default: module.NicheExplorer }))),
+  channels: lazy(() => import('@/screens/Explorers').then((module) => ({ default: module.ChannelExplorer }))),
+  videos: lazy(() => import('@/screens/Explorers').then((module) => ({ default: module.VideoExplorer }))),
+  campaigns: lazy(() => import('@/screens/CampaignManager').then((module) => ({ default: module.CampaignManager }))),
+  market: lazy(() => import('@/screens/MarketAnalysis').then((module) => ({ default: module.MarketAnalysis }))),
+  watchlist: lazy(() => import('@/screens/Explorers').then((module) => ({ default: module.Watchlist }))),
+  system: lazy(() => import('@/screens/SystemMonitor').then((module) => ({ default: module.SystemMonitor }))),
+  settings: lazy(() => import('@/screens/Settings').then((module) => ({ default: module.Settings }))),
+}
 
 const WITH_NICHE_SIDEBAR = new Set(['dashboard', 'niches', 'channels', 'videos', 'market'])
 
@@ -41,6 +48,7 @@ function Shell() {
   }
 
   const hasNiches = WITH_NICHE_SIDEBAR.has(screen)
+  const ActiveScreen = SCREENS[screen]
 
   return (
     <div className="flex h-screen flex-col overflow-hidden">
@@ -48,15 +56,9 @@ function Shell() {
       <div className="flex min-h-0 flex-1">
         <MainNav />
         <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
-          {screen === 'dashboard' && <Dashboard />}
-          {screen === 'niches' && <NicheExplorer />}
-          {screen === 'channels' && <ChannelExplorer />}
-          {screen === 'videos' && <VideoExplorer />}
-          {screen === 'campaigns' && <CampaignManager />}
-          {screen === 'market' && <MarketAnalysis />}
-          {screen === 'watchlist' && <Watchlist />}
-          {screen === 'system' && <SystemMonitor />}
-          {screen === 'settings' && <Settings />}
+          <Suspense fallback={<Empty><span role="status">{t('common.loading')}</span></Empty>}>
+            <ActiveScreen />
+          </Suspense>
         </main>
       </div>
       <ChannelDrawer />

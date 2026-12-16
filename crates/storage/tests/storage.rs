@@ -48,6 +48,137 @@ fn video(id: &str, channel: &str, views: Option<i64>, details: bool) -> Video {
 const CH: &str = "UCaaaaaaaaaaaaaaaaaaaaaa";
 
 #[tokio::test]
+async fn us_adult_filter_requires_both_signals_and_keeps_keyset_paging() {
+    let (_dir, db) = open();
+    db.write(8, |c| {
+        let mut channel = full_channel(CH, Some(15_000));
+        channel.source = DataSource::YtDlp;
+        upsert_channel(c, &channel, 1)?;
+        for (id, title, description, source, audio_language, views) in [
+            (
+                "aaaaaaaaa01",
+                "[TEST] Animated job interview",
+                "Takes place in the United States",
+                DataSource::YtDlp,
+                Some("EN_us"),
+                1_000,
+            ),
+            (
+                "aaaaaaaaa02",
+                "[TEST] Office comedy at an HOA meeting",
+                "",
+                DataSource::YtDlp,
+                None,
+                1_000,
+            ),
+            (
+                "aaaaaaaaa03",
+                "[TEST] Workplace comedy",
+                "An animated sketch",
+                DataSource::YtDlp,
+                None,
+                9_000,
+            ),
+            (
+                "aaaaaaaaa04",
+                "[TEST] Fourth of July fireworks",
+                "",
+                DataSource::YtDlp,
+                None,
+                9_000,
+            ),
+            (
+                "aaaaaaaaa05",
+                "[TEST] Nursery rhymes",
+                "An office comedy in the United States",
+                DataSource::YtDlp,
+                None,
+                9_000,
+            ),
+            (
+                "aaaaaaaaa06",
+                "[TEST] Workplace comedy at an HOA meeting",
+                "",
+                DataSource::YtDlp,
+                Some("es"),
+                9_000,
+            ),
+            (
+                "aaaaaaaaa07",
+                "[TEST] Workplace comedy at an HOA meeting",
+                "",
+                DataSource::YoutubeDataApi,
+                None,
+                9_000,
+            ),
+            (
+                "aaaaaaaaa08",
+                "[MOCK] Workplace comedy at an HOA meeting",
+                "",
+                DataSource::Mock,
+                None,
+                9_000,
+            ),
+        ] {
+            let mut item = video(id, CH, Some(views), true);
+            item.title = title.into();
+            item.description = (!description.is_empty()).then(|| description.into());
+            item.source = source;
+            item.default_audio_language = audio_language.map(str::to_string);
+            upsert_video(c, &item, 1)?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    db.read(|c| {
+        let mut query = VideoQuery {
+            us_adult_only: true,
+            max_channel_subscribers: Some(49_999),
+            min_views: Some(1_000),
+            published_after: Some(1_600_000_000),
+            limit: 1,
+            ..Default::default()
+        };
+        let first = query_videos(c, &query)?;
+        assert_eq!(first.rows[0].youtube_id, "aaaaaaaaa02");
+        query.cursor = first.next_cursor;
+        assert!(query.cursor.is_some());
+        let second = query_videos(c, &query)?;
+        assert_eq!(second.rows[0].youtube_id, "aaaaaaaaa01");
+        let row = &second.rows[0];
+        let evidence = row.us_adult_evidence.as_ref().unwrap();
+        assert!(evidence.adult_topic.contains("job interview"));
+        assert!(evidence.us_context.contains("United States"));
+        assert!(row.description.is_none());
+        query.cursor = second.next_cursor;
+        assert!(query_videos(c, &query)?.rows.is_empty());
+
+        query.cursor = None;
+        query.search = Some("animated".into());
+        let found = query_videos(c, &query)?.rows;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].youtube_id, "aaaaaaaaa01");
+        query.max_channel_subscribers = Some(14_999);
+        assert!(query_videos(c, &query)?.rows.is_empty());
+
+        let unfiltered = query_videos(c, &VideoQuery::default())?;
+        assert!(unfiltered
+            .rows
+            .iter()
+            .any(|v| v.source == "youtube_data_api_v3"));
+        assert!(unfiltered
+            .rows
+            .iter()
+            .all(|v| v.us_adult_evidence.is_none()));
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn channel_and_video_upserts_deduplicate() {
     let (_d, db) = open();
     let (first, second, stub_after_full) = db
@@ -724,19 +855,23 @@ fn refuses_newer_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.db");
     drop(Database::open(&path, DbOptions::default()).unwrap());
+    let supported = migrations::latest_version();
+    let future = supported + 1;
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute(
-        "INSERT INTO schema_migrations VALUES (999, 'future', 0)",
-        [],
+        "INSERT INTO schema_migrations VALUES (?1, 'future', 0)",
+        [future],
     )
     .unwrap();
     drop(conn);
     match Database::open(&path, DbOptions::default()) {
-        Err(StorageError::SchemaTooNew { found: 999, .. }) => {}
+        Err(StorageError::SchemaTooNew {
+            found,
+            supported: actual,
+        }) => assert_eq!((found, actual), (future, supported)),
         Err(other) => panic!("unexpected error {other}"),
         Ok(_) => panic!("expected SchemaTooNew"),
     }
-    assert_eq!(migrations::latest_version(), 9);
 }
 
 #[tokio::test]

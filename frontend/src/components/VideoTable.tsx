@@ -8,7 +8,7 @@ import { useT, type MessageKey } from '@/lib/i18n'
 import { useUi } from '@/store/ui'
 import { cn, compact, date, decimal, duration, percent } from '@/lib/format'
 import type { VideoQuery, VideoRow, VideoSort } from '@/lib/types'
-import { Badge, Button, Empty } from './ui'
+import { Badge, Button, Dialog, Empty } from './ui'
 import { ExportMenu } from './ExportMenu'
 import { Avatar, SourceBadge, Thumb } from './ChannelTable'
 
@@ -29,6 +29,7 @@ export function VideoTable({ query, toolbar, emptyText }: { query: VideoQuery; t
   const [sort, setSort] = useState<VideoSort>(query.sort ?? 'views')
   const [ascending, setAscending] = useState(false)
   const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [evidenceVideo, setEvidenceVideo] = useState<VideoRow | null>(null)
   const maxRows = info.data?.settings.frontend_cache_rows ?? 2000
 
   const fullQuery = useMemo<VideoQuery>(() => ({ ...query, sort, ascending }), [query, sort, ascending])
@@ -98,6 +99,11 @@ export function VideoTable({ query, toolbar, emptyText }: { query: VideoQuery; t
               <Badge tone={v.content_type === 'short_form' ? 'violet' : v.content_type === 'live' ? 'red' : 'slate'}>{t(`content.${v.content_type}` as MessageKey)}</Badge>
               <span>{duration(v.duration_seconds)}</span>
               <SourceBadge source={v.source} />
+              {v.us_adult_evidence && (
+                <Button size="sm" variant="ghost" className="h-5 px-1.5 text-sky-300" aria-haspopup="dialog" onClick={() => setEvidenceVideo(v)}>
+                  {t('audience.evidence')}
+                </Button>
+              )}
             </div>
           </div>
         </div>
@@ -217,6 +223,22 @@ export function VideoTable({ query, toolbar, emptyText }: { query: VideoQuery; t
         </span>
         <span className="truncate pl-2">{t('dash.sampleNote')}</span>
       </div>
+      {evidenceVideo?.us_adult_evidence && (
+        <Dialog open onClose={() => setEvidenceVideo(null)} title={t('audience.evidence')}>
+          <p className="mb-4 text-sm font-medium text-slate-100">{evidenceVideo.title}</p>
+          <dl className="space-y-3 text-sm">
+            <div>
+              <dt className="text-slate-400">{t('audience.adultTopic')}</dt>
+              <dd className="break-words text-slate-100">{evidenceVideo.us_adult_evidence.adult_topic}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-400">{t('audience.usContext')}</dt>
+              <dd className="break-words text-slate-100">{evidenceVideo.us_adult_evidence.us_context}</dd>
+            </div>
+          </dl>
+          <p className="mt-4 text-xs text-slate-400">{t('audience.usAdultHint')}</p>
+        </Dialog>
+      )}
     </div>
   )
 }

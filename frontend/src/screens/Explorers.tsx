@@ -146,6 +146,7 @@ export function VideoExplorer() {
   const [minViews, setMinViews] = useState('')
   const [maxViews, setMaxViews] = useState('')
   const [maxChannelSubs, setMaxChannelSubs] = useState('')
+  const [usAdultOnly, setUsAdultOnly] = useState(false)
   const [contentType, setContentType] = useState('')
   const [source, setSource] = useState('')
   const [campaign, setCampaign] = useState('')
@@ -162,24 +163,35 @@ export function VideoExplorer() {
       min_views: parseOptionalInt(a),
       max_views: parseOptionalInt(b),
       max_channel_subscribers: parseOptionalInt(c),
+      us_adult_only: usAdultOnly || undefined,
       content_type: contentType || null,
       source: source || null,
       campaign_id: campaign ? Number(campaign) : null,
       details_only: detailsOnly,
       pinned_only: pinned,
     }
-  }, [q, niche, nums, contentType, source, campaign, detailsOnly, pinned])
+  }, [q, niche, nums, usAdultOnly, contentType, source, campaign, detailsOnly, pinned])
 
   return (
-    <div className="flex h-full min-h-0 flex-col p-5">
+    <div className="flex h-full min-h-0 flex-col gap-2 p-5">
+      {usAdultOnly && <p id="us-adult-audience-hint" className="text-xs text-slate-400">{t('audience.usAdultHint')}</p>}
       <VideoTable
         query={query}
+        emptyText={usAdultOnly ? t('audience.usAdultEmpty') : undefined}
         toolbar={
           <>
             <SearchBox value={search} onChange={setSearch} />
             <NumFilter label={t('filter.minViews')} value={minViews} onChange={setMinViews} />
             <NumFilter label={t('filter.maxViews')} value={maxViews} onChange={setMaxViews} />
             <NumFilter label={t('filter.maxChannelSubs')} value={maxChannelSubs} onChange={setMaxChannelSubs} />
+            <Button
+              variant={usAdultOnly ? 'default' : 'outline'}
+              aria-pressed={usAdultOnly}
+              aria-describedby={usAdultOnly ? 'us-adult-audience-hint' : undefined}
+              onClick={() => setUsAdultOnly((enabled) => !enabled)}
+            >
+              {t('audience.usAdult')}
+            </Button>
             <Select className="h-8 w-32 text-xs" value={contentType} onChange={(e) => setContentType(e.target.value)} aria-label={t('filter.contentType')}>
               <option value="">{t('filter.contentType')}</option>
               {(['video', 'short_form', 'live', 'upcoming', 'unknown'] as const).map((c) => (

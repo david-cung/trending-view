@@ -47,6 +47,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "analysis_sources",
         include_str!("../../../migrations/0009_analysis_sources.sql"),
     ),
+    (
+        10,
+        "campaign_job_queries",
+        include_str!("../../../migrations/0010_campaign_job_queries.sql"),
+    ),
 ];
 
 pub fn latest_version() -> i64 {
